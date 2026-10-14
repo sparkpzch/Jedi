@@ -12,7 +12,7 @@ metadata:
 # Obsidian vault
 
 The user's Obsidian vault is their knowledge base. You read it freely. You change it only
-through `~/Downloads/Hermes/scripts/vault.py`, and only after the user approves the exact
+through `~/Downloads/Jedi/scripts/vault.py`, and only after the user approves the exact
 diff. Use vault.py for everything: never `write_file`, `patch`, `execute_code` or shell on the
 vault (jedi-guard blocks them). Note names are vault-relative (`Projects/Novarquiz Website`) or
 just a title or alias (`Novarquiz Website`).
@@ -46,7 +46,7 @@ Every change is two turns:
 **Turn 1 (you):** search first, so you don't duplicate a note, then propose:
 
 ```
-~/Downloads/Hermes/scripts/vault.py propose append --note "<note>" [--heading "## Section"] --why "<one line>" <<'NOTE'
+~/Downloads/Jedi/scripts/vault.py propose append --note "<note>" [--heading "## Section"] --why "<one line>" <<'NOTE'
 <text to add>
 NOTE
 ```
@@ -96,7 +96,7 @@ them all; "อนุมัติ" alone approves every id in your last reply.
 ## Off limits (enforced in code)
 
 - Dot-folders (`.obsidian`, `.trash`, plugin data) and folders in `VAULT_PRIVATE`
-  (`~/Downloads/Hermes/config/vault.env`): no reading, no writing.
+  (`~/Downloads/Jedi/config/vault.env`): no reading, no writing.
 - Deleting only through `propose delete` + the user's approval, and it moves the note to `.trash`
   instead of erasing it. Deleting several notes means one proposal each, never a folder at once.
   Renaming or moving notes is not possible through vault.py: tell the user to do it in Obsidian

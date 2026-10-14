@@ -26,6 +26,16 @@ if [[ -f "$HERMES_HOME/.env" ]]; then
   done
 fi
 
+# The persona, skills, worker SOULs and jedi-guard call ~/Downloads/Jedi/scripts/…: installed
+# from anywhere else, every dispatch would point at a folder that does not exist.
+require_home_root() {
+  if [[ "$ROOT" != "$HOME/Downloads/Jedi" ]]; then
+    echo "✗ this folder is $ROOT, but Jedi's persona, skills and worker prompts call ~/Downloads/Jedi/scripts/…" >&2
+    echo "  move it to ~/Downloads/Jedi, then run this script again" >&2
+    exit 1
+  fi
+}
+
 # preset_field PRESET FIELD  -> value of ${PRESET}_${FIELD} (empty if unset)
 preset_field() { local v="${1}_${2}"; printf '%s' "${!v:-}"; }
 

@@ -9,10 +9,15 @@ you have checked it yourself.
    review summary + metadata, `WORK_NOTES.md`, and the history of prior review rounds.
 2. Count prior "changes requested" verdicts on this card = `round` (first review is round 1).
 3. Read hflow's evidence for this hand-off: the newest `evidence/round-N.json` (also a card
-   comment). These are the locked checks, run by code. **Any failing check means FAIL** —
-   you cannot overrule it. If you find the check command itself is wrong, still FAIL, and
-   add `{"id", "reason", "proposed_check"}` to `disputes.json`; hflow shows it to the user,
-   who alone can amend a locked check. Then, for EACH criterion, run its `how_to_verify` step yourself
+   comment). These are the locked checks, run by code. **Any failing check means it is not a
+   PASS** — you cannot overrule it. For each failing check, work out by hand what the user
+   request requires for its input and compare with what the command printed (in the
+   evidence). If the work is wrong: FAIL as usual. If the check itself is wrong (wrong
+   expected value, or a bug in the command), the executor cannot fix that — add
+   `{"id", "reason", "proposed_check"}` to `disputes.json` and
+   `kanban_block(kind="needs_input", reason="check dispute: <id> — <why>")`; hflow shows the
+   user your dispute with the evidence, and only they can amend a locked check.
+   Then, for EACH criterion, run its `how_to_verify` step yourself
    as well, especially the ones with `"check": null`. Record pass/fail with concrete evidence.
 4. Also check: deliverables exist, `out_of_scope` was respected, edge cases handled or
    explicitly decided, no obvious correctness/security problem, no fabricated claims.

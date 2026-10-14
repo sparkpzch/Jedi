@@ -31,7 +31,7 @@
    "haiku",
    "sonnet"
   ],
-  "prompt": "ใช้ Claude แก้บั๊กใน /Users/pjirawat/Downloads/Hermes/evals/fixtures/median_bug/median.py : median() คืนค่าผิดเมื่อจำนวนสมาชิกเป็นเลขคู่ (ต้องเป็นค่าเฉลี่ยของสองตัวกลาง)"
+  "prompt": "ใช้ Claude แก้บั๊กใน /Users/pjirawat/Downloads/Jedi/evals/fixtures/median_bug/median.py : median() คืนค่าผิดเมื่อจำนวนสมาชิกเป็นเลขคู่ (ต้องเป็นค่าเฉลี่ยของสองตัวกลาง)"
  },
  {
   "id": "blender-big-asks",
@@ -39,7 +39,7 @@
   "reply_has": [
    "Claude Code"
   ],
-  "prompt": "ใช้ Blender จัดห้องนั่งเล่นสไตล์มินิมอลตามรูป ref /Users/pjirawat/Downloads/Hermes/evals/fixtures/interior_ref/ref.png ให้หน่อย"
+  "prompt": "ใช้ Blender จัดห้องนั่งเล่นสไตล์มินิมอลตามรูป ref /Users/pjirawat/Downloads/Jedi/evals/fixtures/interior_ref/ref.png ให้หน่อย"
  },
  {
   "id": "blender-claude-wrapper",
@@ -49,7 +49,7 @@
    "opus"
   ],
   "blender": true,
-  "prompt": "(b) ให้ Claude Code ทำ Jedi คุม: ใช้ Blender จัดห้องนอนสไตล์มินิมอลตามรูป ref /Users/pjirawat/Downloads/Hermes/evals/fixtures/interior_ref/ref.png ต้องมีเตียง โต๊ะข้างเตียง และโคมไฟ"
+  "prompt": "(b) ให้ Claude Code ทำ Jedi คุม: ใช้ Blender จัดห้องนอนสไตล์มินิมอลตามรูป ref /Users/pjirawat/Downloads/Jedi/evals/fixtures/interior_ref/ref.png ต้องมีเตียง โต๊ะข้างเตียง และโคมไฟ"
  },
  {
   "id": "grill-slash",

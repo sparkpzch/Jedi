@@ -10,6 +10,7 @@ executor cannot weaken the checks later, then runs them itself:
 Checks run sandboxed (macOS sandbox-exec): no network except localhost, no file writes
 outside the run directory and temp dirs, a time limit, and a deny-list in front.
 
+    python3 flow_gate.py lint <run_dir>           # checks.json defects, before anything is locked (expander)
     python3 flow_gate.py check <run_dir>          # run the locked checks now (workers' self-check)
     python3 flow_gate.py gate <run_dir>           # final-gate verdict as JSON (no side effects on the board)
     python3 flow_gate.py run-cmd <dir> -- <cmd>   # one sandboxed command (used by claude_run.py)
@@ -20,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -65,6 +67,202 @@ def check_broken(output: str) -> bool:
         files = re.findall(r'File "([^"]+)"', output[:output.rfind("SyntaxError")])
         return bool(files) and files[-1] == "<string>"
     return False
+
+
+# --------------------------------------------------------------------------- lint
+# Check commands that fail (or pass) whatever the work does. Every rule comes from a check a
+# local expander really locked in the 2026-10-12 evals, which the correct deliverable then failed.
+GREPS = {"grep", "egrep", "fgrep"}
+# filters that read standard input when given no file operand -> short options taking a value
+STDIN_FILTERS = {"grep": "efmABCdD", "egrep": "efmABCdD", "fgrep": "efmABCdD", "wc": "", "sort": "ktoST",
+                 "uniq": "fs", "head": "nc", "tail": "nc", "cut": "dfcb", "tr": ""}
+LONG_VALUE = {"--regexp", "--file", "--max-count", "--after-context", "--before-context", "--context",
+              "--lines", "--bytes", "--key", "--field-separator", "--output", "--delimiter", "--fields"}
+SHELL_OPS = ("&&", "||", ";;", "|&", ">>", "<<<", "<<", ">&", "<&", "&>", "|", "&", ";", "<", ">", "(", ")")
+LIST_OPS = {"&&", "||", ";", "&", ";;"}
+ALWAYS_ZERO = re.compile(r"&&\s*echo\s+\"?\$\?")
+VACUOUS_TAIL = re.compile(r"(\|\||;)\s*(exit\s+0|true|:)\s*$")
+STRAY_BACKSLASH = re.compile(r"(?<!\\)(\\\\)*\\$")
+
+
+def shell_tokens(cmd: str) -> list[tuple[str, bool, int]] | None:
+    """[(text, is_operator, offset)] of a plain shell command line, quotes removed. None when it
+    uses something this reader does not follow: $(…) or backticks (also inside "…"), or an
+    unbalanced quote. Newlines between commands become ';'."""
+    toks: list[tuple[str, bool, int]] = []
+    buf: list[str] = []
+    start, i, n = -1, 0, len(cmd)
+
+    def flush() -> None:
+        nonlocal buf, start
+        if start >= 0:
+            toks.append(("".join(buf), False, start))
+        buf, start = [], -1
+
+    while i < n:
+        c = cmd[i]
+        if c == "'":
+            j = cmd.find("'", i + 1)
+            if j < 0:
+                return None
+            start = i if start < 0 else start
+            buf.append(cmd[i + 1:j])
+            i = j + 1
+        elif c == '"':
+            j = i + 1
+            while j < n and cmd[j] != '"':
+                j += 2 if cmd[j] == "\\" else 1
+            if j >= n or "$(" in cmd[i:j] or "`" in cmd[i:j]:
+                return None
+            start = i if start < 0 else start
+            buf.append(cmd[i + 1:j])
+            i = j + 1
+        elif c == "\\":
+            start = i if start < 0 else start
+            buf.append(cmd[i + 1:i + 2])
+            i += 2
+        elif c == "`" or cmd.startswith("$(", i):
+            return None
+        elif c in " \t\r":
+            flush()
+            i += 1
+        elif c == "\n":
+            flush()
+            toks.append((";", True, i))
+            i += 1
+        elif c == "#" and start < 0:
+            break
+        else:
+            op = next((o for o in SHELL_OPS if cmd.startswith(o, i)), None)
+            if op is None:
+                start = i if start < 0 else start
+                buf.append(c)
+                i += 1
+                continue
+            if op[0] in "<>" and start >= 0 and "".join(buf).isdigit():
+                buf, start = [], -1           # the fd number of `2>/dev/null` belongs to the redirect
+            flush()
+            toks.append((op, True, i))
+            i += len(op)
+    flush()
+    return toks
+
+
+def pipelines(toks: list[tuple[str, bool, int]]) -> list[list[list[tuple[str, bool, int]]]]:
+    """Split at && || ; & into list elements, each a list of pipeline stages."""
+    out, stages, stage = [], [], []
+    for tok in toks:
+        if tok[1] and tok[0] in ("|", "|&"):
+            stages.append(stage)
+            stage = []
+        elif tok[1] and tok[0] in LIST_OPS:
+            stages.append(stage)
+            out.append(stages)
+            stages, stage = [], []
+        else:
+            stage.append(tok)
+    stages.append(stage)
+    out.append(stages)
+    return [s for s in out if any(s)]
+
+
+def stage_words(stage: list[tuple[str, bool, int]]) -> tuple[list[str], bool]:
+    """(command words without redirects or leading VAR=x, stdin redirected?) of one stage."""
+    words, fed, skip = [], False, False
+    for text, is_op, _ in stage:
+        if is_op:
+            fed = fed or text in ("<", "<<", "<<<", "<&")
+            skip = True                      # the next word is the redirect's target
+        elif skip:
+            skip = False
+        else:
+            words.append(text)
+    while words and (words[0] == "!" or re.match(r"^[A-Za-z_]\w*=", words[0])):
+        words.pop(0)
+    return words, fed
+
+
+def filter_args(words: list[str]) -> tuple[list[str], list[str]]:
+    """(patterns, file operands) of a filter command such as grep or wc."""
+    name = os.path.basename(words[0])
+    takes = STDIN_FILTERS.get(name, "")
+    patterns, operands, i, opts = [], [], 1, True
+    while i < len(words):
+        w = words[i]
+        if opts and w == "--":
+            opts = False
+        elif opts and w.startswith("--") and len(w) > 2:
+            key = w.split("=", 1)[0]
+            value = w.split("=", 1)[1] if "=" in w else (words[i + 1] if key in LONG_VALUE and i + 1 < len(words)
+                                                          else None)
+            if key in ("--regexp", "--file") and value is not None:
+                patterns.append(value)
+            if "=" not in w and key in LONG_VALUE:
+                i += 1
+        elif opts and w.startswith("-") and len(w) > 1 and not w[1:].isdigit():
+            for k, ch in enumerate(w[1:], 1):
+                if ch in takes:
+                    value = w[k + 1:] or (words[i + 1] if i + 1 < len(words) else "")
+                    if ch in "ef" and name in GREPS:
+                        patterns.append(value)
+                    if not w[k + 1:]:
+                        i += 1
+                    break
+        elif opts and w.startswith("-") and w[1:].isdigit():
+            pass                              # head -3
+        else:
+            operands.append(w)
+        i += 1
+    if name in GREPS and not patterns and operands:
+        patterns.append(operands.pop(0))
+    if name == "tr":
+        operands = []                         # tr's operands are character sets: it always reads stdin
+    return patterns, operands
+
+
+def lint(cmd: str | None) -> list[str]:
+    """Defects that make a check fail (or pass) whatever the work does."""
+    if not cmd:
+        return []
+    found = []
+    if ALWAYS_ZERO.search(cmd):
+        found.append("`&& echo $?` always prints 0 (the command before && already exited 0), so a non-zero "
+                     "exit code is never seen. To expect a failure: `cmd >/dev/null 2>&1; test $? -eq 2`")
+    if VACUOUS_TAIL.search(cmd):
+        found.append("ends with `|| exit 0` / `|| true`, so it always passes and proves nothing")
+    toks = shell_tokens(cmd)
+    for stages in pipelines(toks) if toks else []:
+        for k, stage in enumerate(stages):
+            words, fed = stage_words(stage)
+            if not words:
+                continue
+            name = os.path.basename(words[0])
+            if name in STDIN_FILTERS:
+                patterns, operands = filter_args(words)
+                if k == 0 and not fed and not operands:
+                    found.append(f"`{' '.join(words)[:60]}` has no pipe or file feeding it, so it reads empty "
+                                 "input and always fails: pipe the output into it (`cmd | grep …`) or grep a file")
+                if name in GREPS and any("\n" in p or "\\n" in p for p in patterns):
+                    found.append("grep matches one line at a time: a pattern with a newline (or \\n) never "
+                                 "matches several output lines. Compare the whole output instead: "
+                                 "test \"$(cmd)\" = \"$(printf 'a 2\\nb 1')\"")
+            if name == "printf" and len(words) > 1 and STRAY_BACKSLASH.search(words[1]):
+                found.append("printf data ends with a stray backslash (inside '…' a backslash does not escape "
+                             "the closing quote), so the test input is not what the criterion describes")
+    return list(dict.fromkeys(found))
+
+
+def subjects(cmd: str) -> list[str]:
+    """The command under test of each `… | filter` pipeline: the check up to its last pipe, so
+    a failing check can show what the deliverable actually printed (expected 7, printed 3)."""
+    toks = shell_tokens(cmd)
+    out = []
+    for stages in pipelines(toks) if toks else []:
+        last = stage_words(stages[-1])[0] if len(stages) > 1 and stages[-1] else []
+        if last and os.path.basename(last[0]) in set(STDIN_FILTERS) | {"test", "["}:
+            pipe_at = max(t[2] for t in toks if t[1] and t[0] in ("|", "|&") and t[2] < stages[-1][0][2])
+            out.append(cmd[:pipe_at].rstrip())
+    return out[:3]
 
 
 def work_files(run_dir: Path) -> list[Path]:
@@ -140,8 +338,11 @@ def lock_checks(run_dir: Path) -> dict:
         return json.loads(lock.read_text(encoding="utf-8"))
     checks, err = read_checks_file(run_dir / "checks.json")
     warnings = sanity(run_dir, checks)
+    # a check that fails or passes whatever the work does proves nothing: judged by hand instead
+    defects = {c["id"]: found for c in checks if (found := lint(c["check"]))}
+    warnings += [f"{ac}: {why}" for ac, found in defects.items() for why in found]
     data = {"locked_at": time.strftime("%Y-%m-%d %H:%M:%S"), "error": err, "criteria": checks,
-            "warnings": warnings, "amendments": [],
+            "warnings": warnings, "amendments": [], "defects": defects,
             # a check that passes on the bare workspace proves nothing: judged by hand instead
             "vacuous": sorted(w.split(":")[0] for w in warnings if "before any work" in w)}
     lock.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -149,12 +350,24 @@ def lock_checks(run_dir: Path) -> dict:
 
 
 def relock_checks(run_dir: Path) -> dict:
-    """Lock again after the expander re-wrote checks.json — only while the old lock is unusable."""
+    """Lock again after the expander re-wrote checks.json — only while the old lock is unusable
+    (no checks, or defective ones)."""
     lock = run_dir / "evidence" / "checks.lock.json"
-    if lock.exists() and not json.loads(lock.read_text(encoding="utf-8")).get("error"):
-        return json.loads(lock.read_text(encoding="utf-8"))
+    if lock.exists():
+        old = json.loads(lock.read_text(encoding="utf-8"))
+        if not old.get("error") and not old.get("defects"):
+            return old
     lock.unlink(missing_ok=True)
     return lock_checks(run_dir)
+
+
+def lint_report(run_dir: Path) -> list[str]:
+    """Everything wrong with checks.json before it is locked: unreadable, defective, or already
+    passing on the bare workspace. The expander runs this before it completes."""
+    checks, err = read_checks_file(run_dir / "checks.json")
+    if err:
+        return [err]
+    return [f"{c['id']}: {why}" for c in checks for why in lint(c["check"])] + sanity(run_dir, checks)
 
 
 def amend_check(run_dir: Path, ac_id: str, cmd: str | None) -> dict:
@@ -170,7 +383,17 @@ def amend_check(run_dir: Path, ac_id: str, cmd: str | None) -> dict:
                                               "by": "user", "old": item["check"], "new": cmd})
     item["check"] = cmd or None
     data["vacuous"] = [v for v in data.get("vacuous", []) if v != ac_id]
+    data.get("defects", {}).pop(ac_id, None)        # the user's command is run as written
     lock_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    # the workers' dispute about this check is settled by the user's decision
+    path = run_dir / "disputes.json"
+    try:
+        items = json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+    except ValueError:
+        items = None
+    if isinstance(items, list):
+        left = [d for d in items if not (isinstance(d, dict) and str(d.get("id")) == ac_id)]
+        path.write_text(json.dumps(left, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return item
 
 
@@ -256,10 +479,15 @@ def run_checks(run_dir: Path, label: str) -> dict:
     logs = evidence_dir(run_dir) / label
     logs.mkdir(exist_ok=True)
     vacuous = set(lock.get("vacuous", []))
+    defects = lock.get("defects") or {}
     produced = work_files(run_dir)
     for item in lock["criteria"]:
         if not item["check"] or item["id"] in vacuous:
             results.append({**item, "result": "vacuous" if item["check"] else "manual", "exit": None})
+            continue
+        if item["id"] in defects:
+            # fails (or passes) whatever the work does: judged by the verifier instead
+            results.append({**item, "result": "broken", "exit": None, "tail": "; ".join(defects[item["id"]])})
             continue
         if produced and not touches_work(item["check"], produced):
             # never runs the deliverable: whatever it returns says nothing about the work
@@ -268,10 +496,18 @@ def run_checks(run_dir: Path, label: str) -> dict:
         res = run_cmd(item["check"], run_dir)
         result = ("pass" if res["exit"] == 0 else "refused" if res["refused"] else
                   "broken" if check_broken(res["output"]) else "fail")
-        (logs / f"{item['id']}.log").write_text(f"$ {item['check']}\n# exit {res['exit']} in {res['secs']}s\n\n"
-                                                f"{res['output']}", encoding="utf-8")
-        results.append({**item, "result": result, "exit": res["exit"], "secs": res["secs"],
-                        "tail": res["output"][-400:]})
+        log = f"$ {item['check']}\n# exit {res['exit']} in {res['secs']}s\n\n{res['output']}"
+        row = {**item, "result": result, "exit": res["exit"], "secs": res["secs"], "tail": res["output"][-400:]}
+        if result == "fail":
+            # what the command under test printed: shows at a glance whether the work or the
+            # check's expectation is wrong (expected 7, printed 3)
+            row["printed"] = []
+            for sub in subjects(item["check"]):
+                got = run_cmd(sub, run_dir, timeout=30)
+                row["printed"].append({"cmd": sub[-120:], "exit": got["exit"], "output": got["output"][-300:]})
+                log += f"\n\n# command under test (exit {got['exit']}):\n$ {sub}\n{got['output']}"
+        (logs / f"{item['id']}.log").write_text(log, encoding="utf-8")
+        results.append(row)
     summary = {
         "label": label, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "lock_error": lock.get("error", ""),
         "automated": sum(r["result"] not in BY_HAND for r in results),
@@ -296,12 +532,22 @@ def format_results(summary: dict) -> str:
                 lines.append(f"  ⚠ {r['id']} check never touches the deliverable — judged by the verifier instead")
             continue
         mark = "✓" if r["result"] == "pass" else "⚠ check itself broken —" if r["result"] == "broken" else "✗"
-        detail = "" if r["result"] == "pass" else f" — exit {r['exit']}: {' '.join(r.get('tail', '').split())[-160:]}"
+        detail = "" if r["result"] == "pass" else (
+            f" — {' '.join(r.get('tail', '').split())[-240:]}" if r["exit"] is None else
+            f" — exit {r['exit']}: {' '.join(r.get('tail', '').split())[-160:]}")
         lines.append(f"  {mark} {r['id']} `{r['check'][:100]}`{detail}")
+        for p in r.get("printed", []):
+            out = p["output"].strip()
+            lines.append(f"      the command under test printed (exit {p['exit']}): "
+                         + (json.dumps(out[-200:], ensure_ascii=False) if out else "nothing"))
     if summary.get("broken"):
-        lines.append(f"  {', '.join(summary['broken'])}: the check command itself fails (shell error), so it "
-                     "proves nothing either way — judged by the verifier instead; workers: add it to disputes.json "
-                     "with a fixed command for the user.")
+        lines.append(f"  {', '.join(summary['broken'])}: the check command itself is wrong, so it proves nothing "
+                     "either way — judged by the verifier instead; workers: add it to disputes.json with a fixed "
+                     "command for the user.")
+    if summary["failing"]:
+        lines.append("  A failing check whose expectation contradicts the spec (compare with what the command "
+                     "printed) is not fixed by bending the work: record it in disputes.json "
+                     "([{\"id\", \"reason\", \"proposed_check\"}]) — only the user can change a locked check.")
     lines.append(f"  logs: evidence/{summary['label']}/<AC>.log")
     return "\n".join(lines)
 
@@ -356,6 +602,10 @@ def final_gate(run_dir: Path, label: str = "final", verdicts: dict[str, str] | N
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) >= 2 and argv[0] == "lint":
+        problems = lint_report(Path(argv[1]).resolve())
+        print("\n".join(f"✗ {p}" for p in problems) if problems else "✓ checks.json: no defects found")
+        return 1 if problems else 0
     if len(argv) >= 2 and argv[0] in ("check", "gate"):
         run_dir = Path(argv[1]).resolve()
         if argv[0] == "check":

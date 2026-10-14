@@ -329,16 +329,55 @@ def fix_card(run: dict, gate: dict, number: int) -> str:
     return card
 
 
-def respec_card(run: dict, error: str) -> str:
+def respec_card(run: dict, error: str, defects: dict[str, list[str]] | None = None) -> str:
+    """Send the expander back before the executor starts: checks.json unusable, or defective checks."""
     run_dir = Path(run["run_dir"])
     request = (run_dir / "REQUEST.md").read_text(encoding="utf-8")
+    lint_cmd = f"python3 {Path(__file__).resolve().parent / 'flow_gate.py'} lint {run_dir}"
+    if error:
+        what = (f"spec.yaml exists but hflow could not use checks.json ({error}). Write checks.json exactly as "
+                "your instructions describe (a JSON list; one runnable command per acceptance criterion of "
+                "spec.yaml, same ids)")
+    else:
+        what = ("hflow found checks in checks.json that fail (or pass) whatever the work does, so they cannot "
+                "prove their criterion:\n" + "\n".join(f"  {ac}: {why}" for ac, found in (defects or {}).items()
+                                                       for why in found)
+                + "\nRewrite only these entries (same ids and criteria). Work out each expected value by hand "
+                  "from the user request")
     return kanban_create(
         f"[flow {run['run_id']}] 1b/4 Write checks.json: {short_title(task_title(request), 50)}", "flow-expander",
-        f"## User request\n{request}\n\n## Shared workspace\n{run_dir}\n\n## Stage\n1b/4 spec.yaml exists but "
-        f"hflow could not use checks.json ({error}). Write checks.json exactly as your instructions describe "
-        "(a JSON list; one runnable command per acceptance criterion of spec.yaml, same ids), then "
-        "kanban_complete. Do not change spec.yaml.\n",
+        f"## User request\n{request}\n\n## Shared workspace\n{run_dir}\n\n## Stage\n1b/4 {what}. Then run "
+        f"`{lint_cmd}` until it prints no ✗, then kanban_complete. Do not change spec.yaml.\n",
         run_dir, max_runtime="15m", max_retries=1, idem=f"flow-{run['run_id']}-respec", model=None)
+
+
+def announce_lock(run: dict, lock: dict, msgs: list[str]) -> None:
+    """Tell the executor card (and the user) which locked checks look broken."""
+    if lock.get("warnings"):
+        note = ("hflow: these locked checks look broken — if one really is wrong, do not work around it; "
+                "record it in disputes.json ([{\"id\", \"reason\", \"proposed_check\"}]) for the user:\n"
+                + "\n".join(f"  ⚠ {w}" for w in lock["warnings"]))
+        board("comment", run["cards"]["execute_verify"], note)
+        msgs.extend(f"⚠ {w}" for w in lock["warnings"])
+
+
+def contested(run_dir: Path, failing: list[str], g: dict) -> list[str]:
+    """Failing checks the workers say are themselves wrong. Only the user can change a locked
+    check, so another round cannot settle it: stop and ask — once per dispute."""
+    disputed = {str(d.get("id")) for d in flow_gate.disputes(run_dir)}
+    if not failing or not set(failing) <= disputed or set(failing) <= set(g.get("disputes_shown", [])):
+        return []
+    g["disputes_shown"] = sorted(set(g.get("disputes_shown", [])) | set(failing))
+    return failing
+
+
+def dispute_reason(run_dir: Path, ids: list[str], done: bool = False) -> str:
+    then = (f"re-check with `python3 {ROOT / 'scripts' / 'flow_gate.py'} check {run_dir}`, then "
+            f"`hflow --release {run_dir}`" if done else "then unblock")
+    keep = "" if done else ", or unblock to let the team keep trying"
+    return (f"check dispute: the workers say the failing locked check(s) {', '.join(ids)} are wrong, not the work. "
+            f"Only you can change a locked check: fix it with `hflow --amend-check {run_dir} <AC> '<command>'` and "
+            f"{then}; accept the work as is with `hflow --release {run_dir}`{keep}.")
 
 
 def supervise(run: dict) -> list[str]:
@@ -378,19 +417,17 @@ def supervise(run: dict) -> list[str]:
         auto = sum(1 for c in lock["criteria"] if c["check"])
         msgs.append(f"🔒 checks locked: {len(lock['criteria'])} criteria, {auto} run by hflow"
                     + (f"  ⚠ {lock['error']}" if lock["error"] else ""))
-        if lock.get("warnings"):
-            note = ("hflow: these locked checks look broken — if one really is wrong, do not work around it; "
-                    "record it in disputes.json ([{\"id\", \"reason\", \"proposed_check\"}]) for the user:\n"
-                    + "\n".join(f"  ⚠ {w}" for w in lock["warnings"]))
-            board("comment", run["cards"]["execute_verify"], note)
-            msgs.extend(f"⚠ {w}" for w in lock["warnings"])
-        if lock["error"] and info["status"] in ("ready", "todo") and not g.get("respec"):
-            # No usable checks.json: before the executor starts, send the expander back for it.
-            # A dependency link parks the execute card in todo until the new card is done.
-            g["respec"] = respec_card(run, lock["error"])
+        announce_lock(run, lock, msgs)
+        defects = lock.get("defects") or {}
+        if (lock["error"] or defects) and info["status"] in ("ready", "todo") and not g.get("respec"):
+            # No usable checks.json, or checks that cannot prove anything: before the executor
+            # starts, send the expander back. A dependency link parks the execute card in todo
+            # until the new card is done.
+            g["respec"] = respec_card(run, lock["error"], defects)
             board("link", g["respec"], card)
-            msgs.append(f"↩ no usable checks.json ({lock['error']}) → expander asked to write it ({g['respec']}); "
-                        "the executor waits")
+            what = f"no usable checks.json ({lock['error']})" if lock["error"] else \
+                f"defective checks {', '.join(defects)}"
+            msgs.append(f"↩ {what} → expander asked to fix checks.json ({g['respec']}); the executor waits")
             save_run(run)
             return msgs
 
@@ -402,7 +439,10 @@ def supervise(run: dict) -> list[str]:
         lock = flow_gate.relock_checks(run_dir)
         auto = sum(1 for c in lock["criteria"] if c["check"])
         msgs.append(f"🔒 checks re-locked: {len(lock['criteria'])} criteria, {auto} run by hflow"
-                    + (f"  ⚠ {lock['error']} — continuing; the result can only be UNVERIFIED" if lock["error"] else ""))
+                    + (f"  ⚠ {lock['error']} — continuing; the result can only be UNVERIFIED" if lock["error"] else "")
+                    + (f"  ⚠ still defective: {', '.join(lock['defects'])} — judged by the verifier"
+                       if lock.get("defects") else ""))
+        announce_lock(run, lock, msgs)
 
     rejections = g["prior_rejections"] + info["events"].count("changes_requested")
     limit = MAX_REJECTIONS + g["extra"]
@@ -415,14 +455,32 @@ def supervise(run: dict) -> list[str]:
         board("comment", card, flow_gate.format_results(summary))
         msgs.append(f"🔎 round {g['round']}: hflow checks {summary['passed']}/{summary['automated']} pass"
                     + (f" · failing {', '.join(summary['failing'])}" if summary["failing"] else ""))
-        if summary["failing"] and summary["failing"] == g["last_failing"] and info["status"] != "done":
+        disputed = contested(run_dir, summary["failing"], g) if info["status"] != "done" else []
+        if disputed:
+            reason = stop_reason(run_dir, dispute_reason(run_dir, disputed), summary)
+            stop_card(card, g, reason, info)
+            g["stopped"] = reason
+            msgs.append(f"⛔ {reason}")
+        elif summary["failing"] and summary["failing"] == g["last_failing"] and info["status"] != "done":
             reason = (f"no progress: {', '.join(summary['failing'])} failed in two hand-offs in a row "
-                      f"(see evidence/round-{g['round']}.json). Unblock to allow one more round.")
-            reason = stop_reason(run_dir, reason)
+                      f"(see evidence/round-{g['round']}.json). If the work already does what the request "
+                      "asks, the check itself may be wrong (see what the command printed). "
+                      "Unblock to allow one more round.")
+            reason = stop_reason(run_dir, reason, summary)
             stop_card(card, g, reason, info)
             g["stopped"] = reason
             msgs.append(f"⛔ {reason}")
         g["last_failing"] = summary["failing"]
+
+    if not g["stopped"] and info["status"] == "blocked" and (ids := sorted(
+            {str(d.get("id")) for d in flow_gate.disputes(run_dir)} - set(g.get("disputes_shown", [])))):
+        # a worker stopped on a check it says is wrong: give the user the dispute and the evidence
+        last = run_dir / "evidence" / f"round-{g['round']}.json"
+        summary = json.loads(last.read_text(encoding="utf-8")) if g["round"] and last.exists() else None
+        g["stopped"] = stop_reason(run_dir, dispute_reason(run_dir, ids), summary)
+        g["disputes_shown"] = sorted(set(g.get("disputes_shown", [])) | set(ids))
+        g["unblocks_at_stop"], g["stop_pending"] = info["events"].count("unblocked"), False
+        msgs.append(f"⛔ {g['stopped']}")
 
     if not g["stopped"] and info["status"] in ("ready", "running") and not info["verifying"] \
             and rejections >= limit:
@@ -442,6 +500,11 @@ def supervise(run: dict) -> list[str]:
             msgs.append(f"✅ evidence gate {gate['verdict']}: checks {gate['checks']}"
                         + ("  (nothing machine-checkable — report will say so)" if gate["verdict"] == "UNVERIFIED"
                            else ""))
+        elif gate["kind"] == "work" and (disputed := contested(run_dir, gate["failing"], g)):
+            # the verifier said PASS, the checks disagree, and the workers say the checks are wrong
+            summary = json.loads((run_dir / gate["evidence"]).read_text(encoding="utf-8"))
+            g["stopped"] = stop_reason(run_dir, dispute_reason(run_dir, disputed, done=True), summary)
+            msgs.append(f"⛔ {g['stopped']}")
         elif rejections + 1 >= limit:
             g["stopped"] = stop_reason(run_dir, f"evidence gate FAIL after {rejections + 1} send-backs: "
                                                 f"{', '.join(gate['failing'] + gate['review_problems'])}")
@@ -458,9 +521,17 @@ def supervise(run: dict) -> list[str]:
     return msgs
 
 
-def stop_reason(run_dir: Path, reason: str) -> str:
+def stop_reason(run_dir: Path, reason: str, summary: dict | None = None) -> str:
+    """The reason a run stopped, with what the user needs to decide: each failing check next to
+    what the command under test printed, and the workers' disputes."""
+    lines = [reason]
+    for r in (summary or {}).get("results", []):
+        if r["result"] in ("fail", "refused"):
+            lines.append(f"  ✗ {r['id']} `{r['check'][:140]}`")
+            lines.extend(f"      printed (exit {p['exit']}): {json.dumps(p['output'].strip()[-160:], ensure_ascii=False)}"
+                         for p in r.get("printed", []))
     extra = flow_gate.format_disputes(run_dir)
-    return reason + (f"\n{extra}" if extra else "")
+    return "\n".join(lines) + (f"\n{extra}" if extra else "")
 
 
 def stop_card(card: str, g: dict, reason: str, info: dict) -> bool:

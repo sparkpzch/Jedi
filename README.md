@@ -62,11 +62,11 @@ New-NetFirewallRule -DisplayName "llama-server (Mac only)" -Direction Inbound -P
 ## 2. Mac — ติดตั้ง
 
 ```bash
-cd ~/Downloads/Hermes
+cd ~/Downloads/Jedi
 ./scripts/setup-profiles.sh      # flow profiles
 ./scripts/setup-jedi.sh          # Jedi (backup SOUL.md/config.yaml ให้อัตโนมัติ)
 hermes gateway restart           # dispatcher + messaging โหลด config ใหม่
-echo 'alias hflow="python3 ~/Downloads/Hermes/scripts/hflow.py"' >> ~/.zshrc
+echo 'alias hflow="python3 ~/Downloads/Jedi/scripts/hflow.py"' >> ~/.zshrc
 ```
 
 ## 3. ใช้งาน — สั่งผ่าน Jedi (แนะนำ)
@@ -153,6 +153,7 @@ hflow --models                 # ตรวจผล — ทุกแถวคว
 | ด้าน | ทำอย่างไร | ไฟล์ |
 |---|---|---|
 | Objective verification | expander เขียน `checks.json` (คำสั่งต่อ acceptance criterion, exit 0 = ผ่าน) · hflow **lock** ทันทีที่ expand จบ (executor แก้ไม่ได้) · hflow รันเองทุกครั้งที่ส่งตรวจ และอีกครั้งหลัง verifier PASS · summarizer เริ่มได้เฉพาะเมื่อ check ผ่านครบ + `REVIEW.md` มีครบทุก AC · PASS ที่ทำซ้ำไม่ได้ → fix card อัตโนมัติ | `scripts/flow_gate.py`, `evidence/` ในโฟลเดอร์ run |
+| Check quality | expander รัน `flow_gate.py lint <run>` ก่อนส่ง · ตอน lock hflow lint ซ้ำ: check ที่ตก/ผ่านได้ไม่ว่างานจะเป็นยังไง (`&& echo $?`, grep ที่ไม่มี input, grep หลายบรรทัด, `\|\| exit 0`, printf ลงท้าย `\'`) → ส่ง expander กลับไปแก้ก่อน executor เริ่ม · ที่ยังเสียอยู่ → verifier ตัดสินแทน (ไม่นับว่างานตก) · check ที่ตกจะแสดงว่า**โปรแกรมพิมพ์อะไรจริง** (เช่น คาด 7 ได้ 3) · worker แย้ง check ใน `disputes.json` ได้ → ถ้า check ที่ตกถูกแย้งทั้งหมด hflow หยุดถามผู้ใช้ทันที (ไม่วนแก้งานที่ถูกอยู่แล้ว) · `hflow --amend-check` ปิด dispute ของ AC นั้น | `flow_gate.lint`, `hflow.py` `contested()` |
 | Bounded retry | ตีกลับได้รวม 3 ครั้งต่อ run (นับจาก board ด้วยโค้ด) · check ชุดเดิมตก 2 รอบติด → หยุดทันที (no progress) · หยุดแล้วถามผู้ใช้: unblock (+1 รอบ) / `hflow --release` / `hflow --cancel` | `hflow.py` `supervise()` |
 | Route เขียนโค้ด | `code_run.py` (เดิม `claude_run.py`) แทน `claude -p` — รายละเอียดหัวข้อ 13: allowlist เครื่องมือ · เช็ค login ก่อนส่ง (`NOT_LOGGED_IN`) · ปฏิเสธ `--check` ที่ล้มไม่ได้ (`ls`/`echo`, `\|\| true`, server อย่าง `http.server`/`npm run dev`, ผ่านตั้งแต่โฟลเดอร์ว่าง) · รัน check เองหลังทุกรอบ · ต่อ session ล่าสุดของโฟลเดอร์เอง (`--new` = เริ่มใหม่) · lock check ต่อ session · สูงสุด 3 รอบนับจาก PASS ล่าสุด · no-progress stop · จับ usage limit · ธง `claude_untested` เมื่อ Claude บอกว่ายังไม่ได้ทดสอบ · progress สดแบบเดียวกับ `hflow --watch` (บรรทัดถาวรต่อขั้น + บรรทัด spinner อัปเดตในที่) → เปิดหน้าต่าง Terminal ให้เอง (`--no-watch` = ปิด) · ดูซ้ำ: `claude_run.py --watch runs/claude/live.jsonl` · log อ่านง่าย: `runs/claude/live.log` · session แบบ `claude --resume`: `claude_run.py --sessions` (รายการ, ● = กำลังทำ, เลือกเลขดูได้) · `--show <#\|id\|โฟลเดอร์>` (ถึงไหน: runs, checks, ขั้นล่าสุด; ถ้ายังทำอยู่จะตามดูสด) · `--resume <#\|id>` ต่องาน · `--open` = เปิดเป็นหน้าต่าง Terminal (Jedi ใช้เมื่อพูดว่า "เปิดดู session ที่มีหน่อย") | `scripts/claude_run.py` |
 | Safety | check รันใน sandbox ของ macOS: ห้ามเน็ต (ยกเว้น localhost) · เขียนได้เฉพาะโฟลเดอร์งาน + /tmp · timeout · deny-list (sudo, rm -rf ~, push, install) · Jedi ปิด `delegate_task` | `flow_gate.run_cmd` |
@@ -160,7 +161,7 @@ hflow --models                 # ตรวจผล — ทุกแถวคว
 | Observability | `evidence/round-N.json`, `final-N.json`, `GATE.json` + log ต่อ check · comment บนการ์ด · `hflow --status` แสดง verdict/รอบ | |
 
 ```bash
-hflow --selftest                                  # 80 tests: gate, sandbox, loop limits, code_run (engines, undo, review…), jedi-guard (ไม่ใช้ LLM, ~1 นาที)
+hflow --selftest                                  # 95 tests: gate, sandbox, loop limits, code_run (engines, undo, review…), jedi-guard (ไม่ใช้ LLM, ~1 นาที)
 hflow --eval-triage evals/triage-cases.json       # ล่าสุด: 20/20, costly misroutes 0
 python3 scripts/flow_eval.py --jedi               # Jedi ถามก่อนไหม / ใช้ wrapper / ไม่ใช้ delegate_task (dry run)
 python3 scripts/flow_eval.py --flow --preset JEDI # งานจริง + hidden checks ที่ทีมไม่เห็น → นับ FALSE PASS
@@ -226,7 +227,7 @@ Jedi อ่าน/ค้นโน้ตได้เลย แต่ **เพิ�
 - จด/แก้: "จดลง Obsidian ว่า…" → Jedi รัน `vault.py propose …` (ยังไม่เขียนอะไร) แล้วโชว์ diff + id เช่น `v-1a2b3c`
   → ตอบ **"อนุมัติ"** (หรือ `อนุมัติ v-1a2b3c`) → jedi-guard ออก token ให้ → Jedi รัน `vault.py apply` → `APPLIED`
   - "ไม่อนุมัติ" = ยกเลิก · ตอบพร้อมคำแก้ ("อนุมัติ แต่เปลี่ยน…") = Jedi เสนอ diff ใหม่ ไม่ apply
-  - อนุมัติเองใน Terminal ก็ได้: `~/Downloads/Hermes/scripts/vault.py approve v-1a2b3c`
+  - อนุมัติเองใน Terminal ก็ได้: `~/Downloads/Jedi/scripts/vault.py approve v-1a2b3c`
 - คำสั่ง: `where` `search` `read` `list` `recent` `links` `tags` · `propose create|append|edit|daily|delete` · `pending` `show` `reject` `apply` `undo` `log`
 - ตั้งค่า `config/vault.env`: `OBSIDIAN_VAULT_PATH` (ว่าง = vault ที่ Obsidian เปิดอยู่), `VAULT_INBOX` (โน้ตใหม่ที่ไม่ระบุโฟลเดอร์), `VAULT_PRIVATE` (โฟลเดอร์ที่ห้ามอ่าน/เขียน เช่น `Journal,Finance`)
 

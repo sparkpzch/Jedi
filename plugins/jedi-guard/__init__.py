@@ -42,11 +42,11 @@ import os
 import re
 from pathlib import Path
 
-HFLOW = "~/Downloads/Hermes/scripts/hflow.py"
-CODE_RUN = "~/Downloads/Hermes/scripts/code_run.py"
+HFLOW = "~/Downloads/Jedi/scripts/hflow.py"
+CODE_RUN = "~/Downloads/Jedi/scripts/code_run.py"
 CLAUDE_RUN = CODE_RUN            # claude_run.py is the old name of the same harness
-JOBS = "~/Downloads/Hermes/scripts/jobs.py"
-VAULT = "~/Downloads/Hermes/scripts/vault.py"
+JOBS = "~/Downloads/Jedi/scripts/jobs.py"
+VAULT = "~/Downloads/Jedi/scripts/vault.py"
 
 WORK = re.compile(r"สร้าง|เขียน|แก้|ทำ|พัฒนา|ให้ทีม|สั่งงาน|build|make|write|fix|create|implement|refactor", re.I)
 CHOSE_LOCAL = re.compile(r"ใช้\s*local|\blocal\s*(model|team|ทีม)?\b.*(ทำ|team)|\(a\)\s*$|^\s*a\s*$|ตอบ\s*a\b", re.I)
@@ -64,7 +64,7 @@ UNDO_ASK = re.compile(r"ย้อน|undo|revert|rollback|คืนค่า|เ
 # "ตอนนี้ใช้โมเดลไหนได้บ้าง", "engine ไหนพร้อม", "อะไรล่มอยู่"
 ENGINES_ASK = re.compile(r"(engine|เอนจิน|โมเดล|model|provider).{0,25}(ไหน|อะไร).{0,20}(ใช้ได้|พร้อม|ล่ม|บ้าง)|"
                          r"ใช้(อะไร|ตัวไหน)ได้บ้าง|อะไรล่ม", re.I)
-INTERPRETER_PREFIX = re.compile(r"\bpython3?\s+((?:~|/Users/[^/\s]+)/Downloads/Hermes/scripts/(?:hflow|claude_run|code_run|jobs|vault)\.py)")
+INTERPRETER_PREFIX = re.compile(r"\bpython3?\s+((?:~|/Users/[^/\s]+)/Downloads/Jedi/scripts/(?:hflow|claude_run|code_run|jobs|vault)\.py)")
 # --sessions / --show / --watch only look at sessions: not a dispatch, and their old verdicts are not this turn's
 DISPATCH_CMD = re.compile(r"hflow\.py\b.*--pipeline|(?:claude|code)_run\.py\b"
                           r"(?![^<\n]*\s--(?:sessions|projects|show|watch|engines|diff|undo|cancel)\b)")
@@ -84,7 +84,7 @@ VERDICT = re.compile(r'verdict\\*"\s*:\s*\\*"(\w+)')
 UNTESTED = re.compile(r'claude_untested\\*"\s*:\s*true')
 BLENDER = re.compile(r"blender|เบลนเดอร์", re.I)
 BLENDER_HINT = (" This is live-Blender work: add `--blender`, copy the reference images into the folder, "
-                "and use checks from `~/Downloads/Hermes/scripts/blender_check.py scene.blend --min-meshes N "
+                "and use checks from `~/Downloads/Jedi/scripts/blender_check.py scene.blend --min-meshes N "
                 "--camera --light --has <item> --render render.png --min-px 1280` (never `import bpy` in "
                 "python3 — bpy only exists inside Blender).")
 # "เปิดดู session ที่มีหน่อย", "มี session ไหนบ้าง", "claude ทำถึงไหนแล้ว", "show my sessions"
@@ -287,9 +287,24 @@ def _set_label(model: str, worker: str = "") -> None:
     skin.branding["response_label"] = f"{_base_label} ({who}) " if who else f"{_base_label} "
 
 
+def install_problem() -> str:
+    """The persona, skills and this plugin name the scripts by path: a moved folder breaks every dispatch."""
+    missing = [p for p in (HFLOW, CODE_RUN, VAULT) if not Path(p).expanduser().exists()]
+    if not missing:
+        return ""
+    return ("[jedi-guard] Jedi's workflow scripts are missing (" + ", ".join(missing) + ") — the project folder "
+            "was moved or renamed. Do not run, dispatch or claim to dispatch anything through hflow / code_run / "
+            "vault this turn. Tell the user, in their language, that the folder must be back at ~/Downloads/Jedi "
+            "(then run ./scripts/setup-jedi.sh --keep-model and ./scripts/setup-profiles.sh there), and answer "
+            "what you can without those scripts.")
+
+
 def on_pre_llm_call(**kw):
     sid, msg = _sid(kw), (kw.get("user_message") or "")
     st = _st(sid)
+    problem = install_problem()
+    if problem:
+        return {"context": problem}
     st["model"] = kw.get("model") or st.get("model", "")
     _set_label(st["model"])
     pending = st["pending"]               # last turn claimed a dispatch it never made
@@ -436,7 +451,7 @@ def on_pre_llm_call(**kw):
             "<<'BRIEF' ... BRIEF` (at least one --check that proves the work). A check must FAIL when "
             "the work is missing or broken: `test -s index.html && node --check game.js`, `grep -q`, a "
             "test run — never `ls`, `|| true`, or a server like `python3 -m http.server`. New project: create "
-            "`~/Downloads/Hermes/runs/<YYYYmmdd-HHMMSS>-<slug>/` first. The harness snapshots the folder (undo), "
+            "`~/Downloads/Jedi/runs/<YYYYmmdd-HHMMSS>-<slug>/` first. The harness snapshots the folder (undo), "
             "runs the project's tests, a second model reviews the diff, and it continues this folder's last "
             "session by itself. If it says PROVIDER_DOWN, tell the user and offer its alternatives_now — do not "
             "pick a paid one yourself. Reply only after it returned its JSON verdict."

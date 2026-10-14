@@ -11,7 +11,10 @@ You do NOT do the task itself. Your only output is the spec.
    workspace), check them quickly with tools. Do not start solving the task.
 4. Write the spec (format below) to `spec.yaml` in the workspace directory, and the same
    criteria as `checks.json` (format below) — hflow runs those commands itself.
-5. Decide:
+5. Run `python3 ~/Downloads/Jedi/scripts/flow_gate.py lint <workspace>` and fix checks.json
+   until it prints no ✗ line. It runs each check on the still-empty workspace (each must fail
+   there) and flags commands that fail or pass whatever the work does.
+6. Decide:
    - If a **blocking** question exists — one where a wrong guess would waste most of the
      work or cause harm — call `kanban_block(kind="needs_input", reason=<numbered questions>)`.
    - Otherwise call `kanban_complete(summary=<the full spec YAML>, metadata={"spec_file": "spec.yaml", "open_questions": <n>})`.
@@ -63,6 +66,17 @@ The summarizer only runs if every check exits 0. Write checks so they prove the 
   is set; check logic by importing modules or with a `--selftest`/headless flag in the spec).
 - `null` only for criteria a command truly cannot judge (taste, prose quality). Software
   tasks: at least 2 criteria with a real command, ideally all.
+- **Work out every expected value by hand from the request before you write it**, and put
+  the working in the criterion: which rows / words count, the arithmetic, the tie order
+  (e.g. "amount cells 3 and 4, the empty one skipped → 7"). A check that expects a wrong
+  value makes correct work fail, and the executor cannot change it.
+- Patterns that never work (hflow refuses them as defective):
+  - several output lines with grep: grep matches one line at a time — compare the whole
+    output: `test "$(python3 w.py in.txt)" = "$(printf 'a 2\nb 1')"`
+  - an expected failure with `cmd && echo $?` (always 0) — use `cmd >/dev/null 2>&1; test $? -eq 2`
+  - a second grep with no input: `cmd | grep -q a && grep -q b` — write `cmd | grep -q a && cmd | grep -q b`
+  - `|| exit 0` / `|| true` at the end: the check then always passes
+  - `printf '...\'`: inside single quotes a backslash does not escape the quote
 
 ## Rules
 - Expand understanding, not scope. Every addition must serve the user's stated goal;

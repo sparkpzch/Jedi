@@ -125,7 +125,7 @@ def bad_check(cmd: str, workdir: Path) -> str:
         return "shell syntax error"
     if re.search(r"\bimport\s+bpy\b|\bfrom\s+bpy\b", cmd) and "blender_check.py" not in cmd:
         return ("`bpy` exists only inside Blender, so this check can never pass — use "
-                "`~/Downloads/Hermes/scripts/blender_check.py scene.blend --min-meshes N --camera --has <item> "
+                "`~/Downloads/Jedi/scripts/blender_check.py scene.blend --min-meshes N --camera --has <item> "
                 "--render render.png` (and run with --blender)")
     if "blender_check.py" in cmd and re.search(r"--has\s+(['\"]?)[^-\s]*[^\x00-\x7f]", cmd):
         return ("--has must be an English object-name fragment (Blender objects are named in English), e.g. "
@@ -662,7 +662,7 @@ def ago(at: str) -> str:
 
 
 def project_of(text: str) -> str:
-    """The folder a Flow request works in, outside ~/Downloads/Hermes (eval runs live inside it).
+    """The folder a Flow request works in, outside this repo (eval runs live inside it).
     Paths may contain spaces: the longest prefix that exists wins; a folder deleted since then still
     counts (its path up to the first space)."""
     for m in PATH_RE.finditer(text):
@@ -677,7 +677,7 @@ def project_of(text: str) -> str:
 
 
 def flow_runs() -> list[dict]:
-    """Hermes Flow runs that worked on a real project folder (eval runs inside Hermes are left out)."""
+    """Hermes Flow runs that worked on a real project folder (eval runs inside this repo are left out)."""
     out = []
     for run_dir in sorted(HERMES_RUNS.glob("2*-*")) if HERMES_RUNS.is_dir() else []:
         req = run_dir / "REQUEST.md"

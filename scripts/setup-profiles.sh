@@ -7,6 +7,7 @@
 set -euo pipefail
 source "$(dirname "$0")/_common.sh"
 MODELS_ONLY=0; [[ "${1:-}" == "--models-only" ]] && MODELS_ONLY=1
+(( MODELS_ONLY )) || require_home_root
 
 # profile | role var | bundled skills? | toolsets to keep (everything else is disabled) | description
 # Fewer toolsets = smaller prompt on every call: ~17k tokens with all tools vs ~4-10k (measured).

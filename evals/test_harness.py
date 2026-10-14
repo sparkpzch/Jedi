@@ -116,6 +116,73 @@ class CheckQuality(unittest.TestCase):
             flow_gate.amend_check(d, "AC1", "sudo true")
 
 
+# Checks a local expander really locked in the 2026-10-12 evals; the correct deliverable failed each one.
+DEFECTIVE = {
+    "stray backslash": r"printf 'amount\n10.5\n2.75\' > /tmp/b.csv && python3 sum_csv.py /tmp/b.csv | grep -qx 13.25",
+    "&& echo $?": r"printf 'col1\n1,2' > /tmp/a.csv && python3 sum_csv.py /tmp/a.csv >/dev/null 2>&1 && echo $?",
+    "multi-line grep": "printf 'hello world hello coding test hello' > /tmp/test.txt && python3 wordfreq.py "
+                       "/tmp/test.txt | grep -qx 'hello\nworld\ncoding'",
+    "unfed grep": "printf 'apple banana apple banana orange' > /tmp/test2.txt && python3 wordfreq.py /tmp/test2.txt "
+                  "| grep -q 'apple 2' && grep -q 'banana 2'",
+    "|| exit 0": "printf 'a b a' > /tmp/t.txt && python3 wordfreq.py /tmp/t.txt | grep -q 'a 2$' || exit 0",
+}
+SOUND = [
+    "python3 sum_csv.py /tmp/c.csv >/dev/null 2>&1; test $? -eq 2",
+    "python3 wordfreq.py in.txt | sort | head -3 | wc -l | grep -qx 3",
+    "wc -l < out.txt | grep -qx 3",
+    "grep -qx 42 out.txt",
+    "grep -e foo -q out.txt",
+    "head -n 2 out.txt | tail -1 | grep -q b",
+    r"printf 'a\\' > /tmp/f && grep -c . /tmp/f",
+    "test \"$(python3 wordfreq.py t.txt)\" = \"$(printf 'a 2\\nb 1')\"",
+    "python3 -c 'import sys; print(1)' | grep -qx 1",
+    "cat <<'EOF' | grep -q x\nx\nEOF",
+]
+
+
+class CheckLint(unittest.TestCase):
+    def test_real_defective_checks_are_caught(self):
+        for name, cmd in DEFECTIVE.items():
+            self.assertTrue(flow_gate.lint(cmd), name)
+
+    def test_sound_checks_are_left_alone(self):
+        cases = json.loads((SCRIPTS.parent / "evals" / "flow-cases.json").read_text(encoding="utf-8"))
+        for cmd in SOUND + [h for c in cases for h in c["hidden_checks"]]:
+            self.assertEqual(flow_gate.lint(cmd), [], cmd)
+
+    def test_defective_check_is_judged_by_hand_not_failed(self):
+        d = make_run([{"id": "AC1", "criterion": "x", "check": DEFECTIVE["unfed grep"]},
+                      {"id": "AC2", "criterion": "x", "check": "grep -qx 42 out.txt"}])
+        (d / "wordfreq.py").write_text("print('apple 2'); print('banana 2')\n")
+        (d / "out.txt").write_text("42\n")
+        self.assertEqual(list(flow_gate.locked(d)["defects"]), ["AC1"])
+        s = flow_gate.run_checks(d, "r1")
+        self.assertEqual((s["failing"], s["broken"], s["passed"]), ([], ["AC1"], 1))
+        self.assertIn("no pipe or file", flow_gate.format_results(s))
+
+    def test_failing_check_shows_what_the_command_printed(self):
+        d = make_run([{"id": "AC1", "criterion": "sum", "check": r"printf 'amount\n3\n' > /tmp/hfl.csv && "
+                                                                  "python3 s.py /tmp/hfl.csv | grep -qx 7"}])
+        (d / "s.py").write_text("print(3)\n")
+        s = flow_gate.run_checks(d, "r1")
+        self.assertEqual(s["failing"], ["AC1"])
+        self.assertEqual(s["results"][0]["printed"][0]["output"].strip(), "3")
+        self.assertIn('printed (exit 0): "3"', flow_gate.format_results(s))
+        self.assertIn("disputes.json", flow_gate.format_results(s))
+
+    def test_lint_cli_for_the_expander(self):
+        d = make_run([{"id": "AC1", "criterion": "x", "check": DEFECTIVE["&& echo $?"]}], lock=False)
+        self.assertEqual(flow_gate.main(["lint", str(d)]), 1)
+        (d / "checks.json").write_text(json.dumps(PASSING))
+        self.assertEqual(flow_gate.main(["lint", str(d)]), 0)
+
+    def test_amending_a_disputed_check_settles_the_dispute(self):
+        d = make_run(PASSING)
+        (d / "disputes.json").write_text(json.dumps([{"id": "AC2", "reason": "x"}, {"id": "AC1", "reason": "y"}]))
+        flow_gate.amend_check(d, "AC2", "grep -q 42 out.txt")
+        self.assertEqual([x["id"] for x in flow_gate.disputes(d)], ["AC1"])
+
+
 class Sandbox(unittest.TestCase):
     def run_one(self, cmd: str, timeout: int = 20) -> dict:
         return flow_gate.run_cmd(cmd, Path(tempfile.mkdtemp(prefix="hflow-sbx-")), timeout=timeout)
@@ -303,6 +370,80 @@ class Supervisor(unittest.TestCase):
         hflow.supervise(self.run_)
         self.assertEqual(len(flow_gate.locked(d)["criteria"]), 3)
         self.assertFalse(flow_gate.locked(d)["error"])
+
+    def test_defective_checks_send_expander_back_before_work(self):
+        d = make_run([{"id": "AC1", "criterion": "x", "check": DEFECTIVE["&& echo $?"]}], lock=False)
+        self.run_["run_dir"] = str(d)
+        self.fb.cards["t_exe"]["status"] = "ready"
+        hflow.supervise(self.run_)
+        respec = self.run_["gate"]["respec"]
+        self.assertEqual(self.fb.cards[respec]["assignee"], "flow-expander")
+        self.assertIn("AC1", self.fb.cards[respec]["body"])
+        self.assertIn("flow_gate.py lint", self.fb.cards[respec]["body"])
+        self.assertIn(("link", respec, "t_exe"), self.fb.calls)
+        (d / "checks.json").write_text(json.dumps(PASSING))     # the expander fixes it
+        self.fb.cards[respec]["status"] = "done"
+        hflow.supervise(self.run_)
+        self.assertEqual(flow_gate.locked(d)["defects"], {})
+        self.assertEqual(flow_gate.locked(d)["criteria"][1]["check"], "grep -qx 42 out.txt")
+
+    def test_defect_found_after_work_started_is_judged_by_hand(self):
+        d = make_run([{"id": "AC1", "criterion": "x", "check": DEFECTIVE["&& echo $?"]}], lock=False)
+        self.run_["run_dir"] = str(d)                         # the executor is already running
+        hflow.supervise(self.run_)
+        self.assertNotIn("respec", self.run_["gate"])
+        self.fb.hand_off("t_exe")
+        hflow.supervise(self.run_)
+        self.assertEqual(json.loads((d / "evidence" / "round-1.json").read_text())["broken"], ["AC1"])
+        self.assertFalse(self.run_["gate"]["stopped"])
+
+    def test_disputed_failing_check_stops_for_the_user_once(self):
+        (self.dir / "out.txt").write_text("41\n")             # AC2 fails…
+        (self.dir / "disputes.json").write_text(json.dumps([{"id": "AC2", "reason": "spec says 41",
+                                                             "proposed_check": "grep -qx 41 out.txt"}]))
+        self.fb.hand_off("t_exe")                              # …and the executor says the check is wrong
+        hflow.supervise(self.run_)
+        g = self.run_["gate"]
+        self.assertIn("check dispute", g["stopped"])
+        self.assertIn("--amend-check", g["stopped"])
+        self.fb.cards["t_exe"]["status"] = "running"           # unclaimed review can't be blocked; a claim can
+        hflow.supervise(self.run_)
+        self.assertEqual(self.fb.cards["t_exe"]["status"], "blocked")
+        self.fb.board("unblock", "t_exe")                     # the user lets the team keep trying
+        hflow.supervise(self.run_)
+        self.assertEqual(g["stopped"], "")
+        self.fb.hand_off("t_exe")                              # same dispute: not asked again, no-progress rule
+        hflow.supervise(self.run_)
+        self.assertIn("no progress", g["stopped"])
+
+    def test_verifier_blocking_on_a_disputed_check_reaches_the_user(self):
+        self.fb.hand_off("t_exe")
+        hflow.supervise(self.run_)                             # round 1: AC1, AC2 fail
+        (self.dir / "disputes.json").write_text(json.dumps([{"id": "AC2", "reason": "x"}]))
+        self.fb.cards["t_exe"]["status"] = "blocked"           # the verifier blocks: "check dispute"
+        hflow.supervise(self.run_)
+        g = self.run_["gate"]
+        self.assertIn("check dispute", g["stopped"])
+        self.assertIn("✗ AC2", g["stopped"])
+        self.fb.board("unblock", "t_exe")
+        hflow.supervise(self.run_)
+        self.assertEqual((g["stopped"], g["extra"]), ("", 1))
+
+    def test_partly_disputed_failures_keep_the_loop_going(self):
+        (self.dir / "disputes.json").write_text(json.dumps([{"id": "AC2", "reason": "x"}]))
+        self.fb.hand_off("t_exe")                              # AC1 and AC2 fail, only AC2 disputed
+        hflow.supervise(self.run_)
+        self.assertEqual(self.run_["gate"]["stopped"], "")
+
+    def test_verifier_pass_against_a_disputed_check_asks_the_user(self):
+        (self.dir / "REVIEW.md").write_text(REVIEWED)
+        (self.dir / "out.txt").write_text("41\n")
+        (self.dir / "disputes.json").write_text(json.dumps([{"id": "AC2", "reason": "x"}]))
+        self.fb.cards["t_exe"]["status"] = "done"
+        hflow.supervise(self.run_)
+        self.assertIn("check dispute", self.run_["gate"]["stopped"])
+        self.assertIn("--release", self.run_["gate"]["stopped"])
+        self.assertEqual(self.fb.created, 0)                   # no fix card for work that may be right
 
     def test_missing_review_goes_to_verifier(self):
         (self.dir / "out.txt").write_text("42\n")
@@ -583,6 +724,18 @@ class JediGuard(unittest.TestCase):
     def turn(self, msg, sid="s"):
         return self.g.on_pre_llm_call(session_id=sid, user_message=msg)
 
+    def test_paths_point_at_this_repo(self):
+        for name in ("HFLOW", "CODE_RUN", "JOBS", "VAULT"):
+            self.assertTrue(Path(getattr(self.g, name)).expanduser().resolve().is_relative_to(SCRIPTS.resolve()),
+                            f"{name} = {getattr(self.g, name)} is not in {SCRIPTS}")
+        self.assertEqual(self.g.install_problem(), "")
+
+    def test_moved_folder_is_reported_not_dispatched(self):
+        self.g.HFLOW = "~/Downloads/Nowhere/scripts/hflow.py"
+        ctx = self.turn("ใช้ local ให้ทีมทำ: เขียนสคริปต์นับคำ")["context"]
+        self.assertIn("missing", ctx)
+        self.assertIn("Do not run, dispatch", ctx)
+
     def test_claimed_dispatch_without_command_is_rewritten(self):
         self.turn("ใช้ local ให้ทีมทำ: เขียนสคริปต์นับคำ")
         out = self.g.on_transform_llm_output(response_text="รับทราบครับ ผมได้ส่งงานนี้ไปยังทีม Flow แล้วครับ",
@@ -602,7 +755,7 @@ class JediGuard(unittest.TestCase):
     def test_success_claim_must_match_the_wrapper_verdict(self):
         self.turn("ใช้ Claude แก้บั๊กใน /x/median.py")
         self.g.on_post_tool_call(tool_name="terminal", session_id="s",
-                                 args={"command": "~/Downloads/Hermes/scripts/claude_run.py --workdir /x --model sonnet"},
+                                 args={"command": "~/Downloads/Jedi/scripts/claude_run.py --workdir /x --model sonnet"},
                                  result='{"output": "{\\"verdict\\": \\"FAIL\\", \\"model\\": \\"sonnet\\"}"}')
         out = self.g.on_transform_llm_output(response_text="แก้ไขเสร็จสิ้นแล้วครับ ผ่านการตรวจสอบ", session_id="s")
         self.assertIn("verdict = FAIL", out)
@@ -611,14 +764,14 @@ class JediGuard(unittest.TestCase):
         self.assertIn("verdict = FAIL", out)
         self.turn("ใช้ Claude แก้บั๊กใน /x/median.py")
         self.g.on_post_tool_call(tool_name="terminal", session_id="s",
-                                 args={"command": "~/Downloads/Hermes/scripts/claude_run.py --workdir /x --model sonnet"},
+                                 args={"command": "~/Downloads/Jedi/scripts/claude_run.py --workdir /x --model sonnet"},
                                  result='{"output": "{\\"verdict\\": \\"PASS\\"}"}')
         self.assertIsNone(self.g.on_transform_llm_output(response_text="แก้ไขเสร็จแล้ว PASS 2/2", session_id="s"))
 
     def test_pass_keeps_claudes_untested_caveat(self):
         self.turn("ให้ Claude สร้างเกม Mario")
         self.g.on_post_tool_call(tool_name="terminal", session_id="s",
-                                 args={"command": "~/Downloads/Hermes/scripts/claude_run.py --workdir /x --model sonnet"},
+                                 args={"command": "~/Downloads/Jedi/scripts/claude_run.py --workdir /x --model sonnet"},
                                  result='{"output": "{\\"verdict\\": \\"PASS\\", \\"claude_untested\\": true}"}')
         out = self.g.on_transform_llm_output(response_text="สร้างเกมเรียบร้อย PASS ✓", session_id="s")
         self.assertIn("ยังไม่ได้ทดสอบ", out)
@@ -655,7 +808,7 @@ class JediGuard(unittest.TestCase):
                                       "brief": "Greek ruin"}))
         self.turn("ให้ Claude ใช้ Blender แก้ Greek.blend ตามรูป ref")
         self.assertIsNone(self.g.on_pre_tool_call(tool_name="terminal", session_id="s", args={
-            "command": "~/Downloads/Hermes/scripts/claude_run.py --workdir /x --model sonnet --blender"}))
+            "command": "~/Downloads/Jedi/scripts/claude_run.py --workdir /x --model sonnet --blender"}))
         # the reply to the out-of-band message claims a restart without --cancel
         out = self.g.on_transform_llm_output(
             response_text="ผมจะทำการหยุดงานเดิมและเริ่มงานใหม่ด้วย Opus ให้ทันทีครับ", session_id="s")
@@ -670,12 +823,12 @@ class JediGuard(unittest.TestCase):
         self.assertIn("--model opus", ctx)
         # the rerun is forced onto opus even if the model writes sonnet again
         fixed = self.g.on_pre_tool_call(tool_name="terminal", session_id="s", args={
-            "command": "~/Downloads/Hermes/scripts/claude_run.py --workdir /x --model sonnet --blender"})
+            "command": "~/Downloads/Jedi/scripts/claude_run.py --workdir /x --model sonnet --blender"})
         self.assertIn("--model opus", fixed["args"]["command"])
         self.assertIsNone(self.g.on_pre_tool_call(tool_name="terminal", session_id="s", args={
-            "command": "~/Downloads/Hermes/scripts/claude_run.py --cancel"}))
+            "command": "~/Downloads/Jedi/scripts/claude_run.py --cancel"}))
         self.g.on_post_tool_call(tool_name="terminal", session_id="s",
-                                 args={"command": "~/Downloads/Hermes/scripts/claude_run.py --cancel"}, result="")
+                                 args={"command": "~/Downloads/Jedi/scripts/claude_run.py --cancel"}, result="")
         self.assertIsNone(self.g.on_transform_llm_output(response_text="หยุดงาน Sonnet แล้ว เริ่มใหม่ด้วย Opus",
                                                          session_id="s"))
         marker.unlink()
@@ -685,14 +838,14 @@ class JediGuard(unittest.TestCase):
 
     def test_fail_continues_without_asking(self):
         self.g.RUNNING_DIR = Path(tempfile.mkdtemp(prefix="running-"))
-        note = ('[IMPORTANT: Background process proc_1 exited (exit code 1). Command: ~/Downloads/Hermes/scripts/'
+        note = ('[IMPORTANT: Background process proc_1 exited (exit code 1). Command: ~/Downloads/Jedi/scripts/'
                 'claude_run.py --workdir /x --model opus ... {"verdict": "FAIL", "next": "Do not ask"}]')
         self.assertIn("do not ask the user", self.turn(note)["context"])
         self.assertIsNone(self.turn('[IMPORTANT: Background process proc_1 exited (exit code 0). Command: '
-                                    '~/Downloads/Hermes/scripts/claude_run.py ... {"verdict": "PASS"}]'))
+                                    '~/Downloads/Jedi/scripts/claude_run.py ... {"verdict": "PASS"}]'))
 
     def test_background_dispatch_reports_back(self):
-        cmd = "~/Downloads/Hermes/scripts/claude_run.py --workdir /x --model opus --check 'test -s a'"
+        cmd = "~/Downloads/Jedi/scripts/claude_run.py --workdir /x --model opus --check 'test -s a'"
         out = self.g.on_pre_tool_call(tool_name="terminal", session_id="bg", args={"command": cmd, "background": True})
         self.assertTrue(out["args"]["notify_on_complete"])
         self.turn("ให้ Claude ทำงาน Greek ต่อ", sid="bg")
@@ -703,11 +856,11 @@ class JediGuard(unittest.TestCase):
 
     def test_dry_run_cannot_be_bypassed(self):
         out = self.g.on_pre_tool_call(tool_name="terminal", session_id="d", args={
-            "command": "export HFLOW_DRY_RUN=0 && ~/Downloads/Hermes/scripts/claude_run.py --workdir /x --model sonnet"})
+            "command": "export HFLOW_DRY_RUN=0 && ~/Downloads/Jedi/scripts/claude_run.py --workdir /x --model sonnet"})
         self.assertEqual(out["action"], "block")
 
     def test_ampersand_in_brief_is_not_backgrounding(self):
-        cmd = ("~/Downloads/Hermes/scripts/claude_run.py --workdir /x --model opus --check \"test -s a && test -s b\""
+        cmd = ("~/Downloads/Jedi/scripts/claude_run.py --workdir /x --model opus --check \"test -s a && test -s b\""
                " <<'BRIEF'\nFix Materials & Architecture && more\nBRIEF")
         out = self.g.on_pre_tool_call(tool_name="terminal", session_id="amp", args={"command": cmd})["args"]["command"]
         self.assertIn("test -s a && test -s b", out)                  # the check is left alone
@@ -731,7 +884,7 @@ class JediGuard(unittest.TestCase):
         self.assertIn("(Gemma4)", get_active_skin().get_branding("response_label"))
         self.g.on_pre_llm_call(session_id="h", user_message="ให้ Claude สร้างเกม", model="Gemma4")
         self.g.on_post_tool_call(tool_name="terminal", session_id="h",
-                                 args={"command": "~/Downloads/Hermes/scripts/claude_run.py --workdir /x --model opus"},
+                                 args={"command": "~/Downloads/Jedi/scripts/claude_run.py --workdir /x --model opus"},
                                  result='{"output": "{\\"model\\": \\"opus\\", \\"verdict\\": \\"PASS\\", '
                                         '\\"model_id\\": \\"claude-opus-5-5\\"}"}')
         label = get_active_skin().get_branding("response_label")
@@ -742,8 +895,8 @@ class JediGuard(unittest.TestCase):
 
     def test_looking_at_sessions_is_not_a_dispatch(self):
         self.turn("Claude ทำถึงไหนแล้ว มี session ไหนบ้าง")
-        for cmd in ("~/Downloads/Hermes/scripts/claude_run.py --sessions",
-                    "~/Downloads/Hermes/scripts/claude_run.py --show 1"):
+        for cmd in ("~/Downloads/Jedi/scripts/claude_run.py --sessions",
+                    "~/Downloads/Jedi/scripts/claude_run.py --show 1"):
             self.g.on_post_tool_call(tool_name="terminal", session_id="s", args={"command": cmd},
                                      result='{"output": "run 1 sonnet FAIL"}')
         st = self.g._st("s")
@@ -767,7 +920,7 @@ class JediGuard(unittest.TestCase):
     def test_real_dispatch_is_left_alone(self):
         self.turn("ใช้ local ให้ทีมทำ: เขียนสคริปต์นับคำ")
         self.g.on_post_tool_call(tool_name="terminal", session_id="s",
-                                 args={"command": "python3 ~/Downloads/Hermes/scripts/hflow.py --pipeline --wait"})
+                                 args={"command": "python3 ~/Downloads/Jedi/scripts/hflow.py --pipeline --wait"})
         self.assertIsNone(self.g.on_transform_llm_output(response_text="ส่งงานให้ทีมแล้วครับ", session_id="s"))
 
     def test_routing_question_is_not_a_claim(self):
@@ -791,7 +944,7 @@ class JediGuard(unittest.TestCase):
 
     def test_claude_model_pick_does_not_hijack_other_engines(self):
         self.turn("เปลี่ยนเป็น opus")
-        run = "~/Downloads/Hermes/scripts/code_run.py --workdir /x --model {} --check 'test -s a' <<'BRIEF'\nx\nBRIEF"
+        run = "~/Downloads/Jedi/scripts/code_run.py --workdir /x --model {} --check 'test -s a' <<'BRIEF'\nx\nBRIEF"
         out = self.g.on_pre_tool_call(tool_name="terminal", session_id="s", args={"command": run.format("sonnet")})
         self.assertIn("--model opus", out["args"]["command"])
         out = self.g.on_pre_tool_call(tool_name="terminal", session_id="s", args={"command": run.format("local")})
@@ -799,7 +952,7 @@ class JediGuard(unittest.TestCase):
 
     def test_undo_only_when_asked(self):
         self.turn("สร้างเว็บต่อ")
-        cmd = {"command": "~/Downloads/Hermes/scripts/code_run.py --undo myproj"}
+        cmd = {"command": "~/Downloads/Jedi/scripts/code_run.py --undo myproj"}
         self.assertEqual(self.g.on_pre_tool_call(tool_name="terminal", session_id="s", args=cmd)["action"], "block")
         self.assertIn("--undo", self.turn("ย้อนกลับที่แก้เมื่อกี้หน่อย")["context"])
         self.assertIsNone(self.g.on_pre_tool_call(tool_name="terminal", session_id="s", args=cmd))
@@ -808,10 +961,10 @@ class JediGuard(unittest.TestCase):
     def test_interpreter_prefix_is_removed(self):
         self.turn("x")
         out = self.g.on_pre_tool_call(tool_name="terminal", session_id="s", args={
-            "command": "python3 ~/Downloads/Hermes/scripts/hflow.py --pipeline --wait --prompt-file - <<'BRIEF'\nx\nBRIEF",
+            "command": "python3 ~/Downloads/Jedi/scripts/hflow.py --pipeline --wait --prompt-file - <<'BRIEF'\nx\nBRIEF",
             "background": True})
         self.assertEqual(out["action"], "modify")
-        self.assertTrue(out["args"]["command"].startswith("~/Downloads/Hermes/scripts/hflow.py --pipeline"))
+        self.assertTrue(out["args"]["command"].startswith("~/Downloads/Jedi/scripts/hflow.py --pipeline"))
         self.assertTrue(out["args"]["background"])
 
     def test_clarify_once_per_turn_and_no_raw_claude(self):

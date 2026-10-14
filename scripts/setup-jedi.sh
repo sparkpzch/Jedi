@@ -16,6 +16,7 @@ if [[ "$MODE" == "--model-only" ]]; then
   set_jedi_model
   exit 0     # flow_models.apply re-syncs the fallback chain itself
 fi
+require_home_root
 
 stamp="$(date +%Y%m%d%H%M%S)"
 [[ -f "$HERMES_HOME/SOUL.md" ]] && cp "$HERMES_HOME/SOUL.md" "$HERMES_HOME/SOUL.md.bak-jedi-$stamp"
@@ -41,20 +42,21 @@ hermes plugins enable jedi-guard >/dev/null
 echo "✓ jedi-guard plugin installed + enabled"
 
 # Skills live in this repo and are loaded in place (edits apply without reinstalling).
+# Folders that no longer exist (an old location of this repo) are dropped.
 skills_dir="$ROOT/skills"
 current="$(hermes config get skills.external_dirs 2>/dev/null || true)"
-if [[ "$current" != *"$skills_dir"* ]]; then
-  ROOT_SKILLS="$skills_dir" CURRENT="$current" python3 - <<'EOF' | xargs -0 hermes config set skills.external_dirs >/dev/null
+ROOT_SKILLS="$skills_dir" CURRENT="$current" python3 - <<'EOF' | xargs -0 hermes config set skills.external_dirs >/dev/null
 import json, os, sys
 try:
     dirs = json.loads(os.environ["CURRENT"].replace("'", '"'))
     dirs = dirs if isinstance(dirs, list) else []
 except Exception:
     dirs = []
-dirs.append(os.environ["ROOT_SKILLS"])
+dirs = [d for d in dirs if isinstance(d, str) and os.path.isdir(os.path.expanduser(d))]
+if os.environ["ROOT_SKILLS"] not in dirs:
+    dirs.append(os.environ["ROOT_SKILLS"])
 sys.stdout.write(json.dumps(dirs))
 EOF
-fi
 echo "✓ skills.external_dirs → $(hermes config get skills.external_dirs)"
 
 # The bundled `obsidian` skill writes notes directly with write_file; Jedi uses our

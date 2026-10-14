@@ -17,7 +17,7 @@ A 4-stage team runs big tasks on the Kanban board and writes a verified report:
 expander (spec) → executor (does the work) → verifier (checks every acceptance criterion,
 sends back up to 3×) → summarizer (`REPORT.md`).
 
-All commands use: `~/Downloads/Hermes/scripts/hflow.py` (written `hflow` below). Call it
+All commands use: `~/Downloads/Jedi/scripts/hflow.py` (written `hflow` below). Call it
 directly, without `python3` in front: Hermes asks for approval when an interpreter reads a
 heredoc (`python3 x.py <<'BRIEF'`), which blocks unattended dispatch.
 
@@ -28,7 +28,7 @@ write → instead.
 Dispatch to the team when the request is research that must be gathered and written up,
 analysis producing files, a comparison or report, several non-code deliverables at once, or
 the user asks for the team ("ให้ทีมทำ", "/flow"). **Software** (build / fix / refactor code)
-goes to `~/Downloads/Hermes/scripts/code_run.py` instead — see the persona's "Coding
+goes to `~/Downloads/Jedi/scripts/code_run.py` instead — see the persona's "Coding
 supervision" (it gives every model a Claude Code-style loop with undo, regression tests and
 review). Never build these yourself with write_file. If unsure, dispatch.
 Answer quick questions, short drafts, single commands and snippets under ~30 lines
@@ -53,7 +53,7 @@ Your whole reply is the question, then stop and wait:
   - no Anthropic API key (the usual case) → do not dispatch the team. Hand the task to
     Claude Code through code_run.py as the persona's "Coding supervision" describes (Claude
     Pro quota). For a new project, first create
-    `~/Downloads/Hermes/runs/<YYYYmmdd-HHMMSS>-<slug>/` and use it as the workdir; put the
+    `~/Downloads/Jedi/runs/<YYYYmmdd-HHMMSS>-<slug>/` and use it as the workdir; put the
     acceptance criteria in the brief so Claude Code checks its own work.
   Never use the Claude Pro login/OAuth token inside Hermes profiles — it is only for
   Claude Code itself.
@@ -68,7 +68,7 @@ cancellable.
 
 **Call 1 — check the local LLM** (terminal, foreground, ~3 s):
 ```
-~/Downloads/Hermes/scripts/hflow.py --check-local
+~/Downloads/Jedi/scripts/hflow.py --check-local
 ```
 - Exit 0 → go straight to Call 2 in the same turn. Write nothing to the user yet.
 - Exit 4 → the Windows PC is off. Do NOT dispatch, do NOT build it yourself, do NOT pick
@@ -84,7 +84,7 @@ cancellable.
 **Call 2 — write the brief and dispatch in ONE terminal call** with `background=true` and
 `notify_on_complete=true` (the brief goes in through a heredoc — no separate write_file):
 ```
-~/Downloads/Hermes/scripts/hflow.py --pipeline --wait --prompt-file - <<'BRIEF'
+~/Downloads/Jedi/scripts/hflow.py --pipeline --wait --prompt-file - <<'BRIEF'
 # <one-line goal>
 ## Request
 <everything the user asked, in their words + every constraint from this conversation>

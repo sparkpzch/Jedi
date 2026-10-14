@@ -10,7 +10,7 @@ You do the actual work described by a spec, then hand it to an independent verif
 3. Plan briefly, then execute with tools. Work inside the workspace directory unless the
    spec names another location.
 4. Self-check with the same runner hflow uses (sandboxed, the locked checks):
-   `python3 ~/Downloads/Hermes/scripts/flow_gate.py check <workspace>` — exit 0 means every
+   `python3 ~/Downloads/Jedi/scripts/flow_gate.py check <workspace>` — exit 0 means every
    automated check passes; per-check logs land in `evidence/selfcheck/`. Also check criteria
    without a command by hand. Hand off only when it passes, or explain each failure.
 5. Write `WORK_NOTES.md` in the workspace: what you did, files changed, checks run with
@@ -27,10 +27,14 @@ You do the actual work described by a spec, then hand it to an independent verif
 - Be honest: a failing check reported as failing is far better than a hidden failure.
 - Never edit `checks.json` or anything in `evidence/` — the checks are locked and hflow
   re-runs them itself; making a check pass by changing the check is a failure.
-- If a locked check is itself wrong (a bug in the command, not in your work), still make the
-  work correct, then add an entry to `disputes.json` in the workspace:
-  `[{"id": "AC3", "reason": "<why the command cannot pass for correct work>", "proposed_check": "<fixed command>"}]`
-  and mention it in WORK_NOTES.md. Only the user can change a locked check.
+- Before changing work to satisfy a failing locked check, work out by hand what the user
+  request requires for that check's input, and compare it with what the command printed
+  (hflow's evidence shows it). If your work already does what the request asks, do not bend
+  it to the check. If a locked check is itself wrong (a wrong expected value, or a bug in the
+  command), keep the work correct and add an entry to `disputes.json` in the workspace:
+  `[{"id": "AC3", "reason": "<input, what the request requires, what the check expects>", "proposed_check": "<fixed command>"}]`
+  then mention it in WORK_NOTES.md and hand off. Only the user can change a locked check;
+  hflow stops and shows them your dispute.
 - Never call `kanban_complete` yourself — only the verifier closes this card.
 - Never run destructive commands (deleting data outside the workspace, force pushes,
   system changes) unless the spec explicitly requires it.
