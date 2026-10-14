@@ -1,0 +1,19 @@
+name: jedi
+description: Jedi — intelligent personal secretary (calm blue/green)
+colors:
+  banner_border: "#3A7BD5"
+  banner_title: "#7FDBFF"
+  banner_accent: "#2ECC71"
+  banner_dim: "#6C7A89"
+  banner_text: "#D6E4F0"
+  ui_accent: "#7FDBFF"
+  response_border: "#3A7BD5"
+spinner:
+  waiting_faces: ["(✦)", "(✧)"]
+  thinking_faces: ["(✦)", "(⌁)"]
+  thinking_verbs: ["organizing", "checking", "drafting", "planning"]
+branding:
+  agent_name: "Jedi"
+  welcome: "สวัสดีครับ ผม Jedi เลขาผู้ช่วยของคุณ วันนี้ให้ช่วยอะไรครับ"
+  response_label: " ✦ Jedi "
+  prompt_symbol: "✦"

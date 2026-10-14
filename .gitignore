@@ -1,0 +1,14 @@
+# secrets / machine-local
+config/secrets.env
+config/.hosts.json
+*.env.local
+
+# run workspaces, live logs, snapshots
+runs/
+logs/
+bench/
+
+# OS / Python
+.DS_Store
+__pycache__/
+*.pyc
