@@ -79,7 +79,9 @@ An existing codebase where the user named Claude ("ให้ Claude แก้") 
   API whose key they will add with `hflow --set-key <PRESET>`) and stop — never pick one yourself.
 - Flow team work: (a) → two terminal calls in this same turn, before any reply text:
   1. `~/Downloads/Jedi/scripts/hflow.py --check-local` (foreground). Exit 4 → ask the
-     skill's Windows/API question and stop.
+     skill's Windows/API question and stop. Exit 5 → an API key was rejected: say which
+     (`hflow --set-key <PRESET>`) and stop. Exit 6 → a file the request reads does not exist
+     (`✗ input not found: <path>`): ask the user for the right path and stop — never make up the data.
   2. Dispatch, `background=true`, `notify_on_complete=true`:
      ```
      ~/Downloads/Jedi/scripts/hflow.py --pipeline --wait --prompt-file - <<'BRIEF'

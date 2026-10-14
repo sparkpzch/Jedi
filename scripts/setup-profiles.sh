@@ -42,6 +42,7 @@ limit_parallel() {
   for task in "${AUX_TASKS[@]}"; do
     hermes_cmd "$profile" config set "auxiliary.$task.max_concurrency" "$n" >/dev/null
   done
+  hermes_cmd "$profile" config set agent.local_stream_stale_timeout "${LOCAL_STREAM_STALE_TIMEOUT:-240}" >/dev/null
 }
 
 existing="$(hermes profile list 2>/dev/null || true)"
@@ -79,7 +80,7 @@ for entry in "${PROFILES[@]}"; do
   fi
 done
 limit_parallel default   # Jedi shares the same key, so its side requests count too
-echo "✓ parallel side requests per profile: ${API_MAX_PARALLEL:-1} (subagents + auxiliary)"
+echo "✓ parallel side requests per profile: ${API_MAX_PARALLEL:-1} (subagents + auxiliary) · local stream stall cutoff: ${LOCAL_STREAM_STALE_TIMEOUT:-240}s"
 (( MODELS_ONLY )) && exit 0
 python3 "$ROOT/scripts/hflow.py" --sync   # roles set to JEDI copy Jedi's model + credentials
 

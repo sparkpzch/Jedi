@@ -413,6 +413,35 @@ def local_roles_down(cfg: dict[str, str], roles: tuple[str, ...]) -> dict[str, s
     return {role: url for role, url in urls.items() if not up[url]}
 
 
+def api_roles_rejected(cfg: dict[str, str], roles: tuple[str, ...]) -> dict[str, str]:
+    """{ROLE: preset} for roles on a remote API whose key the provider refuses (HTTP 401/403),
+    so a dead key stops the run before dispatch instead of crashing the first worker (exit 78)."""
+    load_secrets_into_environ()
+    presets_of = {role: cfg.get(f"ROLE_{role}", "LOCAL") for role in roles}
+    verdict: dict[str, bool] = {}
+    for preset in set(presets_of.values()):
+        info = preset_info(cfg, preset)
+        if not info["base_url"] or is_local_url(info["base_url"]) or not info.get("key_env"):
+            continue
+        key, base = os.environ.get(info["key_env"], ""), info["base_url"].rstrip("/")
+        headers = {"User-Agent": "hermes-flow/1.0"}
+        if info["provider"] == "anthropic":
+            headers.update({"x-api-key": key, "anthropic-version": "2023-06-01"})
+        else:
+            headers["Authorization"] = f"Bearer {key}"
+        # OpenRouter's /models is public; /key needs a valid key. Elsewhere /models is gated.
+        req = urllib.request.Request(base + ("/key" if info["provider"] == "openrouter" else "/models"),
+                                     headers=headers)
+        try:
+            urllib.request.urlopen(req, timeout=10).close()
+            verdict[preset] = False
+        except Exception as exc:  # down / timeout is reported by the worker itself
+            verdict[preset] = getattr(exc, "code", None) in (401, 403)
+            if hasattr(exc, "close"):
+                exc.close()
+    return {role: p for role, p in presets_of.items() if verdict.get(p)}
+
+
 # --------------------------------------------------------------------------- show
 def actual_models() -> dict[str, tuple[str, str]]:
     """{ROLE: (provider, model)} as configured in each profile right now."""
@@ -449,7 +478,7 @@ def show() -> int:
             notes.append("✗ no key → " + ("`hermes model`" if name == JEDI else f"hflow --set-key {name}"))
         notes.insert(0, "local" if local else "API")
         print(f"{role.lower():<11} {name:<11} {provider + ':' + model:<48} {', '.join(notes)}")
-    print(f"\npresets: {', '.join(presets(cfg))}   default API preset: {cfg.get('DEFAULT_API', 'LOCAL')}")
+    print(f"\npresets: {', '.join(presets(cfg))}   default API preset: {cfg.get('DEFAULT_API') or '(none — Jedi asks)'}")
     if drift:
         print("⚠ some profiles differ from models.env → run  hflow --sync")
     return 0

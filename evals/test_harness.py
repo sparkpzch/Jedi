@@ -18,6 +18,7 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
@@ -1231,6 +1232,58 @@ class AutoHost(unittest.TestCase):
         finally:
             fm.HOSTS_CACHE, fm.repoint = saved
             fm.resolve_url.cache_clear()
+            srv.shutdown()
+            srv.server_close()
+
+
+class MissingInput(unittest.TestCase):
+    """A request that reads a file that does not exist is refused before the team starts."""
+
+    def test_missing_input_is_refused(self):
+        import hflow
+        work = Path(tempfile.mkdtemp())
+        (work / "My Data").mkdir()
+        (work / "My Data" / "sales.csv").write_text("a,b\n")
+        gone = f"{work}/q3_DOES_NOT_EXIST.csv"
+        self.assertEqual(hflow.missing_inputs(f"Read the sales file {gone} and total it."), [gone])
+        self.assertEqual(hflow.missing_inputs(f"อ่านไฟล์ {gone} แล้วสรุป"), [gone])
+        self.assertEqual(hflow.missing_inputs(f"Read {work}/My Data/sales.csv please"), [])   # spaces
+        self.assertEqual(hflow.missing_inputs(f"Write the report to {work}/out/report.md"), [])  # an output
+
+
+class ApiKeyPreflight(unittest.TestCase):
+    """A remote preset whose key the provider refuses stops hflow before dispatch (exit 5)."""
+
+    def test_rejected_key_is_caught_before_dispatch(self):
+        import http.server
+        import threading
+        import flow_models as fm
+
+        class Gate(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200 if self.headers.get("Authorization") == "Bearer good" else 401)
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Gate)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        cfg = {"REMOTE_PROVIDER": "custom", "REMOTE_MODEL": "m", "REMOTE_KEY_ENV": "HFLOW_TEST_KEY",
+               "REMOTE_BASE_URL": f"http://127.0.0.1:{srv.server_address[1]}/v1",
+               "ROLE_EXECUTOR": "REMOTE", "ROLE_EXPANDER": "REMOTE"}
+        saved = fm.is_local_url
+        try:
+            fm.is_local_url = lambda url: False                      # pretend the fake server is remote
+            with mock.patch.dict(os.environ, {"HFLOW_TEST_KEY": "revoked"}):
+                self.assertEqual(fm.api_roles_rejected(cfg, ("EXPANDER", "EXECUTOR")),
+                                 {"EXPANDER": "REMOTE", "EXECUTOR": "REMOTE"})
+            with mock.patch.dict(os.environ, {"HFLOW_TEST_KEY": "good"}):
+                self.assertEqual(fm.api_roles_rejected(cfg, ("EXECUTOR",)), {})
+            fm.is_local_url = saved                                  # local servers are never key-checked
+            with mock.patch.dict(os.environ, {"HFLOW_TEST_KEY": "revoked"}):
+                self.assertEqual(fm.api_roles_rejected(cfg, ("EXECUTOR",)), {})
+        finally:
+            fm.is_local_url = saved
             srv.shutdown()
             srv.server_close()
 

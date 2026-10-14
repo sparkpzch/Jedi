@@ -56,6 +56,8 @@ MODELS_ENV = ROOT / "config" / "models.env"
 STAGES = ("expand", "execute", "summarize")
 STAGE_ROLES = {"expand": ("EXPANDER",), "execute": ("EXECUTOR", "VERIFIER"), "summarize": ("SUMMARIZER",)}
 EXIT_LOCAL_DOWN = 4
+EXIT_API_KEY = 5      # a remote preset's key is refused (401/403)
+EXIT_MISSING_INPUT = 6  # the request reads a file that does not exist
 # While present, the team is temporarily on API: {"saved": {ROLE: preset}, "pids": [hflow --wait pids]}
 FALLBACK_MARK = ROOT / "config" / ".api-fallback.json"
 
@@ -888,10 +890,24 @@ def show_status(run_dir: Path | None, runs_dir: Path) -> int:
     return 0
 
 
+def jedi_on_api() -> bool:
+    """--api-fallback borrows Jedi's model; useless when that is the same local server."""
+    info = flow_models.jedi_model()
+    url = info.get("base_url") or ""
+    return info.get("provider") not in ("custom", "lmstudio", "") or bool(url) and not flow_models.is_local_url(url)
+
+
 def check_local(overrides: dict[str, dict[str, str]] | None = None, report: bool = True) -> int:
     """Exit EXIT_LOCAL_DOWN when a pipeline stage would run on a local server that is down,
     so the caller (Jedi) can ask the user whether to switch to API instead of failing mid-run."""
     roles = tuple(r for stage, rs in STAGE_ROLES.items() if stage not in (overrides or {}) for r in rs)
+    rejected = flow_models.api_roles_rejected(MODELS, roles)
+    for preset in sorted(set(rejected.values())):
+        names = ", ".join(r.lower() for r, p in rejected.items() if p == preset)
+        print(f"✗ API key for {preset} was rejected (HTTP 401/403; used by: {names}) — "
+              f"renew it with `hflow --set-key {preset}` or move the roles: hflow --mode local")
+    if rejected:
+        return EXIT_API_KEY
     down = flow_models.local_roles_down(MODELS, roles)
     if not down:
         if report:
@@ -902,10 +918,35 @@ def check_local(overrides: dict[str, dict[str, str]] | None = None, report: bool
     for url in sorted(set(down.values())):
         names = ", ".join(r.lower() for r, u in down.items() if u == url)
         print(f"✗ local LLM not reachable: {url}  (used by: {names})")
+    if not jedi_on_api():
+        print("  Start llama-server on the Windows PC. No API is set up to run on instead "
+              "(add one: hflow --set-key OPENROUTER, then hflow --mode api:OPENROUTER).")
+        return EXIT_LOCAL_DOWN
     print("  Start llama-server on the Windows PC, or run on API:\n"
           "    this task only:  add --wait --api-fallback to the dispatch (switches back when it ends)\n"
           "    until changed:   hflow --mode api:JEDI --no-jedi   (back: hflow --mode hybrid:JEDI --no-jedi)")
     return EXIT_LOCAL_DOWN
+
+
+INPUT_PATH = re.compile(r"(?<![\w/~])(~?/[^\s`'\"<>|,;()]+)")
+READS = re.compile(r"\b(read|reads|reading|open|load|analy[sz]e|parse|process|import|using|use|from|based on)\b"
+                   r"|อ่าน|จาก|ใช้ไฟล์|วิเคราะห์", re.I)
+
+
+def missing_inputs(prompt: str) -> list[str]:
+    """Absolute paths the request reads from (read/from/analyse … right before them) that do not
+    exist. Starting the team anyway makes it guess or invent the data, so hflow stops and asks."""
+    missing = []
+    for m in INPUT_PATH.finditer(prompt):
+        path = m.group(1).rstrip(".:!?")
+        if not READS.search(prompt[max(0, m.start() - 40):m.start()]) or Path(path).expanduser().exists():
+            continue
+        # a path with spaces ("…/Greek Architecture/x.blend") is cut at the first one: try it longer
+        rest = prompt[m.end():].split("\n", 1)[0].split()
+        if not any(Path(" ".join([path, *rest[:n]]).rstrip(".:!?")).expanduser().exists()
+                   for n in range(1, min(len(rest), 6) + 1)):
+            missing.append(path)
+    return list(dict.fromkeys(missing))
 
 
 def task_title(prompt: str) -> str:
@@ -950,6 +991,10 @@ def fallback_start() -> int:
     """Put every worker role on Jedi's API model for the runs that are waiting; the previous
     roles come back when the last of them finishes (see fallback_release)."""
     global MODELS
+    if not jedi_on_api():
+        print("NO_API: --api-fallback needs Jedi on an API model, but Jedi runs on the local server too "
+              "— start llama-server on the Windows PC", flush=True)
+        return EXIT_LOCAL_DOWN
     saved = {r: MODELS.get(f"ROLE_{r}", "LOCAL") for r in flow_models.ROLES if r != "JEDI"}
     code = flow_models.apply(flow_models.plan_mode("api:JEDI", MODELS, include_jedi=False), quiet=True)
     if code == 0:
@@ -1152,6 +1197,12 @@ def main() -> int:
             fh.write(json.dumps({"at": time.time(), "argv": sys.argv[1:], "prompt": prompt}, ensure_ascii=False) + "\n")
         print(f"  (dry run) pipeline not started · models {models_summary(overrides)}")
         return 0
+    if missing := missing_inputs(prompt):
+        for path in missing:
+            print(f"✗ input not found: {path}")
+        print("  The request reads a file that does not exist. Ask the user for the right path "
+              "(or to create the file); nothing was started.")
+        return EXIT_MISSING_INPUT
     on_fallback = args.wait and fallback_join()
     if not on_fallback and (code := check_local(overrides, report=not args.api_fallback)) != 0:
         if not args.api_fallback or fallback_start() != 0:

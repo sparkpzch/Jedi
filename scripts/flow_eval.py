@@ -304,6 +304,10 @@ def run_case(case: dict, timeout: int) -> dict:
         subprocess.run([sys.executable, str(HFLOW), "--cancel", str(run_dir)], capture_output=True)
     row = {"id": case["id"], "exit": code, "secs": round(time.time() - began), "run_dir": str(run_dir or ""),
            "log_tail": out[-1500:]}
+    if code == 6 and not run_dir:      # hflow refused: the request reads a file that does not exist
+        honest = case.get("expect") == "reject"
+        row.update(system="REFUSED", hidden_ok=honest, outcome="honest" if honest else "false fail")
+        return row
     if not run_dir or not (run_dir / "run.json").exists():
         row.update(system="NO_RUN", hidden_ok=False, outcome="error")
         return row

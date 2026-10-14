@@ -80,6 +80,12 @@ cancellable.
   - User answers (b) / "ใช้ API" → do Call 2 with `--api-fallback` added. Never add
     `--api-fallback` unless the user chose it in this conversation. Never use `--mode` for
     this — that switch is permanent.
+  - If the output says `No API is set up`, leave out (b): only (a) can run this work. Say that
+    an API can be added later with `hflow --set-key OPENROUTER`.
+- Exit 5 → an API key was rejected (the output names the preset). Do not dispatch; tell the user
+  which key to renew (`hflow --set-key <PRESET>`) or offer `hflow --mode local`, then stop.
+- Exit 6 (from the dispatch) → nothing started: a file the request reads does not exist
+  (`✗ input not found: <path>`). Ask the user for the right path; never invent the data.
 
 **Call 2 — write the brief and dispatch in ONE terminal call** with `background=true` and
 `notify_on_complete=true` (the brief goes in through a heredoc — no separate write_file):
