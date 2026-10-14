@@ -132,6 +132,9 @@ def bad_check(cmd: str, workdir: Path) -> str:
                 "--has 'pool|basin|fountain' --has 'tree|vine|plant'; tell Claude in the brief to use such names")
     if ALWAYS_PASS.search(cmd.strip()):
         return "ends in `|| true` / `; true` style, so it passes even when the work is broken"
+    defects = flow_gate.lint(cmd)        # same rules as the Flow team's locked checks
+    if defects:
+        return defects[0]
     if NEVER_ENDS.search(cmd):
         return "starts a server or watcher that never exits — check the files instead (e.g. `node --check app.js`)"
     if all(trivial(part) for part in re.split(r"&&|\|\||;|\|", cmd) if part.split()):

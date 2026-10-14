@@ -606,6 +606,15 @@ class ClaudeRun(unittest.TestCase):
             self.assertEqual((code, out["verdict"]), (2, "ERROR"), check)
         self.assertFalse((self.work / "out.txt").exists())      # refused before Claude ran
 
+    def test_defective_checks_are_refused_before_spending_quota(self):
+        for name, check in DEFECTIVE.items():
+            code, out = self.call("good", "--check", check)
+            self.assertEqual((code, out["verdict"]), (2, "ERROR"), name)
+        self.assertIn("always prints 0", self.call("good", "--check", DEFECTIVE["&& echo $?"])[1]["error"])
+        self.assertFalse((self.work / "out.txt").exists())      # refused before Claude ran
+        code, out = self.call("good", "--check", "grep -qx 42 out.txt")   # a sound check still runs
+        self.assertEqual(out["verdict"], "PASS")
+
     def test_auto_resume_and_per_task_cap(self):
         self.call("good", "--check", "grep -qx 42 out.txt")
         _, out = self.call("good")                               # follow-up without --resume

@@ -146,7 +146,10 @@ second model review the diff, and caps retries.
    a test run, the program on a known input with the expected output, `grep -q`, `test -s`,
    `node --check game.js`). A check must FAIL when the work is missing or broken — the harness
    refuses `ls`, `echo`, anything ending in `|| true`, servers (`python3 -m http.server`,
-   `npm run dev`), and checks that already pass on an empty folder. Checks stay locked for the
+   `npm run dev`), checks that already pass on an empty folder, and checks that fail whatever the work
+   does (`cmd && echo $?`, a second grep with no input, a grep pattern spanning lines, `printf '…\'`):
+   expect a failure with `cmd >/dev/null 2>&1; test $? -eq 2`, compare whole output with
+   `test "$(cmd)" = "$(printf 'a\nb')"`. Checks stay locked for the
    task, also when you switch engine. A Terminal window opens on the user's Mac with the live
    progress — tell the user once (log: `~/Downloads/Jedi/runs/claude/live.log`). Extra Claude
    tools only when needed: `--allow 'Bash(npm run build*)'`; never `rm`, `git push`, `sudo` or
