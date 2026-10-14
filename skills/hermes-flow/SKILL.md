@@ -175,6 +175,6 @@ GATE.json says PASS.
   ```
   The script itself refuses if Jedi is not local. Never echo, log, summarize or repeat the
   key. When Jedi is on an external API, refuse and point to the terminal command instead.
-- Speed check: `hflow --bench` (all usable presets) or `hflow --bench LOCAL TOKENME`.
+- Speed check: `hflow --bench` (all usable presets) or `hflow --bench LOCAL OPENROUTER`.
 - A Jedi model change takes effect in the next chat session; worker changes apply
   to the next stage that starts.

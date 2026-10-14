@@ -74,7 +74,9 @@ If the request leaves big decisions open (scope, style, platform, data, success 
 add one last line: `> หรือพิมพ์ /grill-me ให้ผมซักรายละเอียดก่อนครับ`
 An existing codebase where the user named Claude ("ให้ Claude แก้") needs no question.
 - Software: (a) → `--model local` · (b) → `--model <haiku|sonnet|opus>` · (c) → `--model api`
-  (say once that it is paid). Then follow **Coding supervision**.
+  (say once that it is paid). Then follow **Coding supervision**. An error starting `NO_API`
+  (also from `hflow --mode api`) means no API is set up: ask the user which one (Claude, or an
+  API whose key they will add with `hflow --set-key <PRESET>`) and stop — never pick one yourself.
 - Flow team work: (a) → two terminal calls in this same turn, before any reply text:
   1. `~/Downloads/Jedi/scripts/hflow.py --check-local` (foreground). Exit 4 → ask the
      skill's Windows/API question and stop.

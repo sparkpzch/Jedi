@@ -1,7 +1,7 @@
 """Throughput benchmark for model presets (local server or OpenAI-compatible API).
 
     hflow --bench                    # every usable preset
-    hflow --bench LOCAL TOKENME      # selected presets
+    hflow --bench LOCAL OPENROUTER   # selected presets
     hflow --bench JEDI --bench-runs 3
 
 Two tests per preset, median of N runs:

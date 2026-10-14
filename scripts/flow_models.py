@@ -459,12 +459,15 @@ def show() -> int:
 def plan_mode(spec: str, cfg: dict[str, str], include_jedi: bool) -> dict[str, str]:
     """'local' | 'api[:PRESET]' | 'hybrid[:PRESET]' -> {ROLE: preset}."""
     mode, _, api = spec.partition(":")
-    api = (api or cfg.get("DEFAULT_API", "OPENROUTER")).upper()
+    api = (api or cfg.get("DEFAULT_API", "")).upper()
     roles = [r for r in ROLES if include_jedi or r != "JEDI"]
     if mode == "local":
         return _cross_verifier({r: "LOCAL" for r in roles}, cfg)
     if mode not in ("api", "hybrid"):
         sys.exit(f"unknown mode {spec!r}: use local | api[:PRESET] | hybrid[:PRESET]")
+    if not api:
+        sys.exit(f"NO_API: DEFAULT_API is empty in config/models.env — ask the user which API, then "
+                 f"`hflow --mode {mode}:<PRESET>` (presets: {', '.join(presets(cfg))}; key: hflow --set-key <PRESET>)")
     plan = {r: (api if mode == "api" or r in HYBRID_API_ROLES else "LOCAL") for r in roles}
     return _cross_verifier(_jedi_plan(plan, api), cfg)
 

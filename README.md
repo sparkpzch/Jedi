@@ -102,7 +102,7 @@ scripts/code_run.py --show <#|ชื่อ>       # ประวัติงา�
 
 ```bash
 hflow --set-key OPENROUTER     # ครั้งแรกครั้งเดียว: ใส่ key แบบซ่อน (เก็บ config/secrets.env, 0600)
-hflow --mode api               # ทุก role ใช้ API (DEFAULT_API = TOKENME — direct API)
+hflow --mode api               # ทุก role ใช้ DEFAULT_API (ตอนนี้ว่าง → ต้องระบุ preset; Jedi จะถามก่อน)
 hflow --mode hybrid            # executor+verifier ใช้ API, ที่เหลือ local  ← คุ้มสุด
 hflow --mode local             # กลับ local ทั้งหมด
 hflow --mode api:ANTHROPIC     # ระบุ preset
@@ -172,7 +172,7 @@ python3 scripts/flow_eval.py --flow --preset JEDI # งานจริง + hidd
 
 ```bash
 hflow --bench                       # ทุก preset ที่ใช้ได้ (มี key / server เปิด)
-hflow --bench LOCAL TOKENME         # เทียบ local กับ API
+hflow --bench LOCAL OPENROUTER      # เทียบ local กับ API
 hflow --bench JEDI --bench-runs 3   # โมเดลที่ Jedi ใช้อยู่ (median 3 รอบ)
 ```
 | คอลัมน์ | ความหมาย |
@@ -269,7 +269,7 @@ Jedi เป็นหัวหน้า ส่วน engine เป็นคนล
 |---|---|---|
 | `haiku` / `sonnet` / `opus` | Claude Code CLI (login Claude Pro) | โควตา Pro |
 | `local` | = `CODE_LOCAL` ใน models.env (ตอนนี้ `hermes:LOCAL`) | ฟรี |
-| `api` | = `CODE_API` (ตอนนี้ `hermes:TOKENME`) | จ่ายตาม token |
+| `api` | = `CODE_API` (ตอนนี้ว่าง → `NO_API`, Jedi ถามผู้ใช้ว่าจะใช้ API ไหน) | จ่ายตาม token |
 | `hermes:<PRESET>` / `<PRESET>` | Hermes เป็น coding agent ตัวเดียว (profile `flow-coder`: coding posture + verify-on-stop) บน preset ไหนก็ได้ | ตาม preset |
 | `codex:<PRESET>` | Codex CLI — server ของ preset ต้องมี **Responses API** (ไม่มี → `ENGINE_UNSUPPORTED` ใช้ `hermes:` แทน) | ตาม preset |
 | `codex:CODEX` | Codex บน login ChatGPT ของคุณ (`codex login`) | โควตา ChatGPT |
@@ -288,7 +288,7 @@ code_run.py --sessions · --show N · --resume N · --cancel
 
 | สถานการณ์ | ระบบทำอะไร |
 |---|---|
-| โมเดลของ **Jedi เอง** ล่ม (เช่น TokenMe 502) | Hermes สลับไป `JEDI_FALLBACK` (ค่าเริ่ม LOCAL) ให้เองในเทิร์นนั้น — ตั้งด้วย `setup-jedi.sh` / `hflow --sync` |
+| โมเดลของ **Jedi เอง** ล่ม (เช่น API 502) | Hermes สลับไป `JEDI_FALLBACK` (ค่าเริ่ม LOCAL) ให้เองในเทิร์นนั้น — ตั้งด้วย `setup-jedi.sh` / `hflow --sync` |
 | engine ที่เลือกล่มก่อนเริ่ม | ไม่เริ่มงาน · มี `CODE_FALLBACK` → ใช้ตัวนั้นแล้วบอกใน `fallback` · ไม่มี → `PROVIDER_DOWN` + รายการที่ใช้ได้ตอนนี้ (Jedi ไม่เลือกตัวเสียเงินให้เอง) |
 | server ล่มกลางงาน ยังไม่แก้ไฟล์ | `PROVIDER_ERROR` ไม่นับรอบ |
 | โควตา Claude หมด | `LIMIT` + `alternatives_now` |

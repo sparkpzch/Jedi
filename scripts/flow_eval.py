@@ -344,9 +344,16 @@ def eval_flow(path: Path, preset: str | None, only: list[str], timeout: int) -> 
             print(f"  {row['outcome']:<11} system={row['system']:<10} hidden={'ok' if row.get('hidden_ok') else 'FAIL'}"
                   f"  rounds={row.get('rounds')} fixes={row.get('fix_cards')}  {row['secs']}s", flush=True)
     finally:
-        if saved:
-            flow_models.apply(saved, quiet=True)
-            print("worker roles restored", flush=True)
+        if saved:   # a preset removed during the eval must not cost the results
+            known = flow_models.presets(flow_models.read_env_file(flow_models.MODELS_ENV))
+            gone = {r: p for r, p in saved.items() if p.upper() not in known}
+            try:
+                if flow_models.apply({r: p for r, p in saved.items() if r not in gone}, quiet=True) != 0:
+                    raise SystemExit("apply failed")
+                print("worker roles restored" + (f" (kept {preset} for {sorted(gone)}: "
+                      f"{sorted(set(gone.values()))} no longer defined)" if gone else ""), flush=True)
+            except SystemExit as exc:
+                print(f"⚠ could not restore worker roles {saved}: {exc}", flush=True)
     count = lambda o: sum(r["outcome"] == o for r in rows)  # noqa: E731
     summary = {"preset": preset or "(as configured)", "roles": models, "cases": len(rows),
                "true_pass": count("true pass"), "false_pass": count("FALSE PASS"),

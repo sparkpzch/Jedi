@@ -7,7 +7,7 @@ how to read its event stream.
 
     claude:<haiku|sonnet|opus>   Claude Code CLI on the user's Claude Pro login (shared 5-h quota)
     hermes:<PRESET>              Hermes Agent as a single coding agent (profile flow-coder) on any
-                                 models.env preset — local llama-server, LM Studio, TokenMe, OpenRouter…
+                                 models.env preset — local llama-server, LM Studio, OpenRouter…
     codex:<PRESET>               OpenAI Codex CLI on a preset whose server speaks the Responses API,
                                  or codex:CODEX = Codex's own ChatGPT login
 
@@ -82,12 +82,16 @@ def models_cfg() -> dict[str, str]:
 
 
 def parse(spec: str, cfg: dict[str, str] | None = None) -> Engine:
-    """'sonnet' · 'claude:opus' · 'hermes:LOCAL' · 'codex:TOKENME' · 'LOCAL' · 'local' · 'api'."""
+    """'sonnet' · 'claude:opus' · 'hermes:LOCAL' · 'codex:OPENROUTER' · 'LOCAL' · 'local' · 'api'."""
     cfg = cfg if cfg is not None else models_cfg()
     raw = (spec or "").strip()
     alias = {"local": "CODE_LOCAL", "api": "CODE_API", "review": "CODE_REVIEWER"}.get(raw.lower())
     if alias:
         if not cfg.get(alias):
+            if alias == "CODE_API":
+                raise SpecError("NO_API: no API engine is set (CODE_API in config/models.env is empty) — ask the "
+                                "user which one: claude:<haiku|sonnet|opus>, or hermes:<PRESET> after "
+                                "`hflow --set-key <PRESET>` (OPENROUTER, ANTHROPIC)")
             raise SpecError(f"'{raw}' means {alias} in config/models.env, which is not set")
         raw = cfg[alias]
     if raw.lower() == "claude":
