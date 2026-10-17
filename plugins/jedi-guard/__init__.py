@@ -29,7 +29,9 @@ running anything, and looped on `clarify` until the turn timed out. These hooks 
                         approves ids shown in Jedi's last reply ("อนุมัติ", "ok", "อนุมัติ v-1a2b3c");
                         never in the turn that proposed. write_file / patch / execute_code / shell
                         commands aimed at the vault or runs/vault are blocked, reads of private
-                        folders too. A proposal missing from the reply is appended to it; a reply
+                        folders too. While the user talks about Obsidian, writes / mv / cp / mkdir
+                        into a stand-in "obsidian" folder outside the real vault are blocked
+                        (files come in with `vault.py propose import`). A proposal missing from the reply is appended to it; a reply
                         claiming "saved to Obsidian" without an APPLIED result is replaced.
 
 Installed by scripts/setup-jedi.sh into ~/.hermes/plugins/ (default profile only).
@@ -102,7 +104,7 @@ OOB = re.compile(r"\[/?OUT-OF-BAND USER MESSAGE[^\]]*\]")
 STOP_CLAIM = re.compile(r"หยุดงาน|ยกเลิกงาน|เริ่มงานใหม่|รันใหม่|เปลี่ยน(ไป)?(ใช้|เป็น).{0,20}(opus|sonnet|haiku)|"
                         r"\b(stop(ping)?|cancel(l?ing)?|restart(ing)?)\b", re.I)
 RUNNING_DIR = Path(os.environ.get("HFLOW_CLAUDE_STATE",
-                                  Path.home() / "Downloads" / "Hermes" / "runs" / "claude")) / "running"
+                                  Path.home() / "Downloads" / "Jedi" / "runs" / "claude")) / "running"
 MODEL_FLAG = re.compile(r"(--model[ =])(\S+)")
 
 
@@ -156,9 +158,13 @@ REJECT = re.compile(r"ไม่อนุมัติ|ไม่เอา|ไม�
 PROPOSED = re.compile(r"vault proposal (v-[0-9a-f]{6})")
 APPLIED = re.compile(r"(APPLIED|UNDONE) (v-[0-9a-f]{6})")
 VAULT_APPLY = re.compile(r"vault\.py\s+(apply|undo)\s+(v-[0-9a-f]{6})")
-SAVED_CLAIM = re.compile(r"(บันทึก|เพิ่ม|เขียน|แก้(ไข)?|อัปเดต|อัพเดท|สร้าง|ลบ|ย้าย).{0,40}(แล้ว|เรียบร้อย|สำเร็จ)|"
-                         r"\b(saved|added|written|updated|created|deleted|removed|trashed)\b", re.I)
-VAULT_WRITE = re.compile(r"จด|บันทึก|เพิ่ม|เขียน|แก้|สร้าง|อัปเดต|อัพเดท|ลบ|save|add|write|edit|update|create|append|delete|remove", re.I)
+SAVED_CLAIM = re.compile(r"(บันทึก|เพิ่ม|เขียน|แก้(ไข)?|อัปเดต|อัพเดท|สร้าง|ลบ|ย้าย).{0,200}(แล้ว|เรียบร้อย|สำเร็จ)|"
+                         r"\b(saved|added|written|updated|created|deleted|removed|trashed|moved|imported)\b", re.I)
+VAULT_WRITE = re.compile(r"จด|บันทึก|เพิ่ม|เขียน|แก้|สร้าง|อัปเดต|อัพเดท|ลบ|ย้าย|นำเข้า|คัดลอก|ก๊อป|"
+                         r"save|add|write|edit|update|create|append|delete|remove|move|import|copy", re.I)
+# a path segment that stands in for the vault: "obsidian/…", "Obsidian Notes/…", "my-vault/…"
+FAKE_VAULT = re.compile(r"(^|[\s/'\"=])[^\s/'\"]*(obsidian|vault)[^\s/'\"]*(?=[/'\"\s]|$)", re.I)
+FILE_SHELL = re.compile(r"(^|[;&|(]\s*)(mv|cp|mkdir|touch|rsync|ditto|install|ln|tee)\b|>", re.I)
 _vault_mod = None
 
 
@@ -168,7 +174,7 @@ def vault():
     if _vault_mod is None:
         try:
             spec = importlib.util.spec_from_file_location(
-                "hermes_vault", Path.home() / "Downloads" / "Hermes" / "scripts" / "vault.py")
+                "jedi_vault", Path(VAULT).expanduser())
             _vault_mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(_vault_mod)
         except Exception:
@@ -186,9 +192,24 @@ def vault_places() -> list[str]:
 
 
 def touches_vault(text: str) -> bool:
+    """`text` names the vault or vault.py's state — as a whole path segment, so a sibling such as
+    "fixtures/vault_import" is not the vault."""
     text = os.path.expanduser(str(text)).replace("~/", str(Path.home()) + "/")
-    return (any(p in text or p.replace(" ", "\\ ") in text for p in vault_places())
-            or "Obsidian Vault" in text or bool(re.search(r"runs/vault\b", text)))
+    return (any(re.search(re.escape(q) + r"(?![\w.-])", text)
+                for p in vault_places() for q in (p, p.replace(" ", "\\ ")))
+            or bool(re.search(r"Obsidian Vault(?![\w.-])", text)) or bool(re.search(r"runs/vault\b", text)))
+
+
+def fake_vault(text: str) -> bool:
+    """`text` writes into a folder named like the vault that is not the real one (obsidian/…)."""
+    real = vault_places()
+    hits = [m.group(0) for m in FAKE_VAULT.finditer(os.path.expanduser(text))]
+    return bool(hits) and not any(p in text for p in real) and "vault.py" not in text
+
+
+IMPORT_HINT = ("To bring a file into Obsidian use `{v} propose import --file <path> "
+               "--note \"Folder/Title\"` (a clean title, no _ ; add --keep to copy instead of move), show "
+               "the user the diff and wait for their approval. `{v} where` prints the real vault path.")
 
 
 def vault_private_read(path: str) -> str:
@@ -419,7 +440,9 @@ def on_pre_llm_call(**kw):
             "code_run, no local-vs-Claude question. Load the `obsidian-vault` skill (skill_view) and use "
             f"`{VAULT}` only: search / read / list / recent / links / tags to read; to add or change anything, "
             "`vault.py propose …` and show the user the diff with its id — the vault changes only after "
-            "the user approves in their next message. Never use write_file / patch / shell on the vault.")}
+            "the user approves in their next message. To move / copy a file from the current folder into "
+            f"Obsidian: `{VAULT} propose import --file <path> --note \"Folder/Title\"`. The vault is NOT a "
+            "folder named 'obsidian' here — never mkdir / mv / cp / write_file for it.")}
     choice = ""
     if CHOSE_CLAUDE.search(msg) and (WORK.search(msg) or len(msg) < 40):
         choice = "claude"
@@ -464,7 +487,12 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
     if tool_name in ("write_file", "patch", "execute_code") and touches_vault(json.dumps(args, ensure_ascii=False)):
         return {"action": "block", "message": (
             f"[jedi-guard] The Obsidian vault is changed only through `{VAULT} propose …` (shows the user a "
-            "diff) and, after the user approves, `vault.py apply <id>`. Direct file writes there are blocked.")}
+            "diff) and, after the user approves, `vault.py apply <id>` — run vault.py with the terminal tool, "
+            "not inside execute_code. Direct file writes there are blocked.")}
+    if st.get("vault_ctx") and tool_name in ("write_file", "patch") and fake_vault(str(args.get("path", ""))):
+        return {"action": "block", "message": (
+            f"[jedi-guard] {args.get('path')} is not the user's Obsidian vault — it is a folder in the current "
+            "project. " + IMPORT_HINT.format(v=VAULT))}
     if tool_name in ("read_file", "search_files"):
         why = vault_private_read(str(args.get("path", "")))
         if why:
@@ -494,6 +522,10 @@ def on_pre_tool_call(tool_name: str = "", args: dict | None = None, **kw):
                 return {"action": "block", "message": (
                     f"[jedi-guard] {pid} is not approved by the user in this message. End your turn with the "
                     f"diff and ask: อนุมัติ {pid} ? — the user's reply decides.")}
+        if st.get("vault_ctx") and FILE_SHELL.search(head) and fake_vault(head):
+            return {"action": "block", "message": (
+                "[jedi-guard] That command writes into an 'obsidian' / 'vault' folder of the current project, "
+                "not the user's Obsidian vault. " + IMPORT_HINT.format(v=VAULT))}
         if touches_vault(head):
             return {"action": "block", "message": (
                 f"[jedi-guard] Shell commands on the Obsidian vault (or runs/vault) are blocked. Use `{VAULT}` "

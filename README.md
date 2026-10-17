@@ -230,7 +230,8 @@ Jedi อ่าน/ค้นโน้ตได้เลย แต่ **เพิ�
   → ตอบ **"อนุมัติ"** (หรือ `อนุมัติ v-1a2b3c`) → jedi-guard ออก token ให้ → Jedi รัน `vault.py apply` → `APPLIED`
   - "ไม่อนุมัติ" = ยกเลิก · ตอบพร้อมคำแก้ ("อนุมัติ แต่เปลี่ยน…") = Jedi เสนอ diff ใหม่ ไม่ apply
   - อนุมัติเองใน Terminal ก็ได้: `~/Downloads/Jedi/scripts/vault.py approve v-1a2b3c`
-- คำสั่ง: `where` `search` `read` `list` `recent` `links` `tags` · `propose create|append|edit|daily|delete` · `pending` `show` `reject` `apply` `undo` `log`
+- ย้ายไฟล์เข้า vault: "ย้าย benchmark/x.md ไปไว้ที่ Obsidian" → `vault.py propose import --file benchmark/x.md --note "Projects/ชื่อที่ถูกต้อง"` → อนุมัติ → ไฟล์กลายเป็นโน้ตใน vault จริง และไฟล์ต้นทางถูกลบ (มี backup, `undo` คืนที่เดิม); `--keep` = คัดลอก ไม่ลบต้นทาง
+- คำสั่ง: `where` `search` `read` `list` `recent` `links` `tags` · `propose create|append|edit|daily|delete|import` · `pending` `show` `reject` `apply` `undo` `log`
 - ตั้งค่า `config/vault.env`: `OBSIDIAN_VAULT_PATH` (ว่าง = vault ที่ Obsidian เปิดอยู่), `VAULT_INBOX` (โน้ตใหม่ที่ไม่ระบุโฟลเดอร์), `VAULT_PRIVATE` (โฟลเดอร์ที่ห้ามอ่าน/เขียน เช่น `Journal,Finance`)
 
 Guardrails (โค้ด):
@@ -238,17 +239,18 @@ Guardrails (โค้ด):
 |---|---|
 | Jedi เขียนเองโดยไม่ถาม | `apply` ต้องมี token ที่ jedi-guard สร้างจาก**ข้อความของผู้ใช้**เท่านั้น ใช้ครั้งเดียว หมดอายุ 15 นาที; ห้าม apply ในเทิร์นที่ propose; `vault.py approve` / แตะ `runs/vault` ผ่าน shell ถูกบล็อก |
 | เขียนอ้อม guard | `write_file` / `patch` / `execute_code` / shell ที่ชี้ไป vault ถูกบล็อก |
+| สร้างโฟลเดอร์ `obsidian/` ปลอมในโปรเจกต์ | ตอนคุยเรื่อง Obsidian: `mkdir`/`mv`/`cp`/`write_file` เข้าโฟลเดอร์ชื่อ obsidian/vault ที่ไม่ใช่ vault จริงถูกบล็อก → บอกให้ใช้ `propose import` |
 | อนุมัติของที่ไม่ได้เห็น | อนุมัติได้เฉพาะ id ที่อยู่ในข้อความล่าสุดของ Jedi; ถ้า Jedi ลืมโชว์ diff guard แปะให้เอง |
 | คุณแก้โน้ตใน Obsidian ระหว่างรอ | `apply` เช็ก hash → `CONFLICT` ไม่เขียนทับ |
 | ลบโน้ต | `propose delete` → โชว์เนื้อหา + เตือนว่าโน้ตไหนลิงก์มาหา → อนุมัติแล้วถึง**ย้ายเข้า `.trash`** (ไม่ลบถาวร) `undo` คืนได้; ลบทีละโน้ต ไม่มีลบทั้งโฟลเดอร์ |
-| ทับเนื้อหา | ไม่มีคำสั่ง rename/move; `edit` แทนที่ได้ทีละท่อนที่ตรงเป๊ะครั้งเดียว + เตือนถ้าลบเยอะ; ทุกการเขียนมี backup + `undo` (โน้ตที่ Jedi สร้าง undo → ย้ายเข้า `.trash`) |
+| ทับเนื้อหา | ไม่มีคำสั่ง rename/move ภายใน vault (`import` นำไฟล์จากข้างนอกเข้ามาเท่านั้น); `edit` แทนที่ได้ทีละท่อนที่ตรงเป๊ะครั้งเดียว + เตือนถ้าลบเยอะ; ทุกการเขียนมี backup + `undo` (โน้ตที่ Jedi สร้าง undo → ย้ายเข้า `.trash`) |
 | หลุดออกนอก vault | resolve symlink, `.md` เท่านั้น, ห้าม `.obsidian` / dot-folders / `VAULT_PRIVATE` |
 | ความลับเข้า vault | key / token / password / private key ถูกปฏิเสธ |
 | Prompt injection ในโน้ต | ผล `read` ติดป้ายว่าเป็นข้อมูล ไม่ใช่คำสั่ง; กฎ outbound ห้ามส่งเนื้อหาโน้ตออกไปค้นเว็บ |
 | อ้างว่า "บันทึกแล้ว" ทั้งที่ไม่ได้ apply | guard แทนข้อความด้วยคำเตือนจริง + diff ที่รออนุมัติ |
 
 - skill bundled `obsidian` (เขียนตรงไม่ถาม) ถูกปิดโดย `setup-jedi.sh`; Jedi ใช้ `skills/obsidian-vault`
-- ประวัติ/backup: `runs/vault/` (`vault.py log`) · Eval: `flow_eval.py --jedi --only vault-save-proposes vault-question-reads` (ใช้ vault จำลองใน `evals/fixtures/vault`)
+- ประวัติ/backup: `runs/vault/` (`vault.py log`) · Eval: `flow_eval.py --jedi --only vault-save-proposes vault-import-file vault-question-reads` (ใช้ vault จำลองใน `evals/fixtures/vault`)
 
 ## 13. เขียนโค้ด: `code_run.py` (harness แบบ Claude Code / Codex, หลายโมเดล)
 

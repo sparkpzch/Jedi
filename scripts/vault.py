@@ -18,6 +18,9 @@ token that jedi-guard grants only when the user's own message approves that id.
     vault.py propose edit   --note <note> --find "exact old text" <<'NOTE' <new text> NOTE
     vault.py propose daily  <<'NOTE' … NOTE          (today's daily note, created if missing)
     vault.py propose delete --note <note>            (moves it to the vault's .trash on apply)
+    vault.py propose import --file <path> [--note "Folder/Title"] [--keep] [--tags a,b]
+                                           a text file from outside the vault becomes a new note;
+                                           on apply the original is removed (kept with --keep)
     vault.py pending | show <id> | reject <id>
     vault.py apply <id>                    needs the user's approval (token from jedi-guard)
     vault.py undo <id>                     restore the note as it was before <id> (also approved)
@@ -28,7 +31,9 @@ Guard rails (in code, not in a prompt):
   - paths stay inside the vault (symlinks resolved), .md only; dot-folders (.obsidian, .trash,
     .git, plugin data) and VAULT_PRIVATE folders are neither read nor written
   - nothing is ever erased: `delete` (approved like any change) moves the note to the vault's
-    .trash and warns about notes linking to it; no rename or move; `undo` restores it
+    .trash and warns about notes linking to it; no rename or move inside the vault; `undo` restores it
+  - `import` reads a file outside the vault only; the original is backed up before it is removed,
+    and `undo` puts it back
   - `edit` replaces one exact, unique passage — never a blind whole-note rewrite
   - text that looks like a secret (API keys, tokens, private keys, passwords) is refused
   - a change the user did not see is never applied: apply checks the note is byte-for-byte what
@@ -58,6 +63,8 @@ CONFIG = ROOT / "config" / "vault.env"
 PROPOSAL_TTL = 24 * 3600
 APPROVAL_TTL = 15 * 60
 MAX_CHANGE = 20_000          # characters of new text per proposal
+MAX_IMPORT = 200_000         # characters in one imported file
+TEXT_SUFFIXES = {".md", ".markdown", ".txt", ""}
 ID_RE = re.compile(r"\bv-[0-9a-f]{6}\b")
 
 SECRET = re.compile(
@@ -422,11 +429,51 @@ def append_text(old: str, add: str, heading: str | None) -> str:
     return "\n".join(out) + "\n"
 
 
+def import_source(root: Path, a) -> tuple[Path, str]:
+    """The outside file `import` brings in, and its text; Refused for anything that is not a text
+    file outside the vault."""
+    if not a.file:
+        raise Refused("import needs --file <path of the file to bring into the vault>")
+    src = Path(a.file).expanduser()
+    src = (src if src.is_absolute() else Path.cwd() / src).resolve()
+    if not src.is_file():
+        near = sorted(p.name for p in src.parent.glob("*")) if src.parent.is_dir() else []
+        raise Refused(f"no file {src}" + (f" — files there: {', '.join(near[:10])}" if near else ""))
+    if src.is_relative_to(root):
+        raise Refused(f"{src} is already in the vault — moving or renaming notes is done in Obsidian "
+                      "(it updates the links)")
+    if src.suffix.lower() not in TEXT_SUFFIXES:
+        raise Refused(f"{src.name}: only text notes (.md, .markdown, .txt) can be imported")
+    raw = src.read_bytes()
+    if b"\0" in raw[:4096]:
+        raise Refused(f"{src.name} is a binary file, not a note")
+    text = raw.decode("utf-8", errors="replace")
+    if len(text) > MAX_IMPORT:
+        raise Refused(f"{src.name} has {len(text)} chars (max {MAX_IMPORT}) — split it first")
+    return src, text
+
+
+def clean_title(name: str) -> str:
+    """A filename turned into an Obsidian title: '_'/'-' runs become spaces, forbidden chars go."""
+    title = re.sub(r'[\\:*?"<>|#^\[\]]', " ", Path(name).stem if name.lower().endswith((".md", ".markdown", ".txt")) else name)
+    return re.sub(r"\s+", " ", re.sub(r"[_]+", " ", title)).strip() or "Untitled"
+
+
 def cmd_propose(root: Path, a) -> int:
-    body = sys.stdin.read() if a.op != "delete" and not sys.stdin.isatty() else ""   # delete takes no text
+    source = None
+    if a.op == "import":
+        source, body = import_source(root, a)
+        if a.note:      # a title Obsidian cannot take is fixed, not refused: the user asked for a good name
+            folder, _, title = a.note.removesuffix(".md").rpartition("/")
+            fixed = re.sub(r"\s+", " ", re.sub(r'\s*[\\:*?"<>|#^\[\]]+\s*', " - ", title)).strip(" -")
+            a.note = (folder + "/" if folder else "") + (fixed or clean_title(source.name))
+        else:
+            a.note = clean_title(source.name)
+    else:
+        body = sys.stdin.read() if a.op != "delete" and not sys.stdin.isatty() else ""   # delete takes no text
     if a.op not in ("edit", "delete") and not body.strip():
-        raise Refused("no text on stdin (use <<'NOTE' … NOTE)")
-    if len(body) > MAX_CHANGE:
+        raise Refused("no text on stdin (use <<'NOTE' … NOTE)" if a.op != "import" else f"{source} is empty")
+    if a.op != "import" and len(body) > MAX_CHANGE:
         raise Refused(f"{len(body)} chars in one change — split it (max {MAX_CHANGE})")
     if SECRET.search(body):
         raise Refused("the text looks like it contains a secret (key, token or password) — "
@@ -439,10 +486,11 @@ def cmd_propose(root: Path, a) -> int:
         if "\n" not in entry:                       # a one-liner becomes a timestamped bullet
             entry = f"- {dt.datetime.now().strftime('%H:%M')} {entry.removeprefix('- ')}"
         new = append_text(old, entry, None) if old is not None else f"# {rel.stem}\n\n{entry}\n"
-    elif a.op == "create":
+    elif a.op in ("create", "import"):
         if not a.note:
             raise Refused("create needs --note \"Folder/Title\"")
-        name = a.note if "/" in a.note else f"{inbox()}/{a.note}"
+        name = a.note.removesuffix(".md")
+        name = name if "/" in name else f"{inbox()}/{name}"
         rel = resolve(root, name, must_exist=False)
         if (root / rel).exists():
             raise Refused(f"{rel} already exists — propose append or edit instead")
@@ -450,6 +498,9 @@ def cmd_propose(root: Path, a) -> int:
             raise Refused(f"'{rel.stem}': Obsidian titles cannot contain \\ : * ? \" < > | # ^ [ ]")
         old = None
         new = new_note_text(rel.stem, body, [t for t in (a.tags or "").split(",") if t.strip()])
+        if source:
+            warnings.append(f"from {source} — " + ("the original stays where it is (--keep)" if a.keep else
+                            "on apply the original file is removed from there (backed up; undo puts it back)"))
         if not (root / rel.parent).is_dir():
             warnings.append(f"creates the new folder {rel.parent}/")
         similar = [n for n in notes(root) if difflib.SequenceMatcher(None, n.stem.lower(), rel.stem.lower()).ratio() > 0.75]
@@ -498,6 +549,8 @@ def cmd_propose(root: Path, a) -> int:
     p = {"id": pid, "op": a.op, "note": str(rel), "status": "pending", "created": time.time(),
          "before_sha": sha(old), "after_sha": sha(new), "new_text": new, "diff": diff, "warnings": warnings,
          "summary": (a.why or "").strip()}
+    if source:
+        p.update(source=str(source), source_sha=sha(body), move=not a.keep)
     save(p)
     log_event({"event": "proposed", "id": pid, "op": a.op, "note": str(rel)})
     print_proposal(p)
@@ -506,7 +559,8 @@ def cmd_propose(root: Path, a) -> int:
 
 def print_proposal(p: dict) -> None:
     verb = {"create": "create new note", "append": "append to", "edit": "edit", "daily": "add to daily note",
-            "delete": "DELETE (move to .trash)"}[p["op"]]
+            "delete": "DELETE (move to .trash)",
+            "import": "MOVE file into the vault as" if p.get("move") else "COPY file into the vault as"}[p["op"]]
     print(f"vault proposal {p['id']} — {verb} {p['note']}  [PENDING: nothing written yet]")
     if p.get("summary"):
         print(f"why: {p['summary']}")
@@ -584,6 +638,11 @@ def cmd_apply(root: Path, a) -> int:
         save(p)
         raise Refused(f"CONFLICT: {rel} changed since the proposal (the user edited it, or another change "
                       "landed) — nothing written; read it again and make a new proposal")
+    src = Path(p["source"]) if p.get("source") else None
+    if src and (not src.is_file() or sha(src.read_bytes().decode("utf-8", errors="replace")) != p["source_sha"]):
+        p["status"] = "conflict"
+        save(p)
+        raise Refused(f"CONFLICT: {src} changed or is gone since the proposal — nothing written; propose again")
     take_approval(a.id)
     backup = state_dir() / "backups" / f"{a.id}.md"
     if now is not None:
@@ -593,12 +652,19 @@ def cmd_apply(root: Path, a) -> int:
         trashed = to_trash(root, rel, a.id)
     else:
         write_atomic(root / rel, p["new_text"])
+    moved = ""
+    if src and p.get("move"):
+        kept = state_dir() / "backups" / f"{a.id}.source"
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_bytes(src.read_bytes())
+        src.unlink()
+        moved = f"; removed the original {src} (backup kept)"
     p.update(status="applied", applied=time.time(), backup=str(backup) if now is not None else None,
              trashed=str(trashed) if trashed else None)
     save(p)
     log_event({"event": "applied", "id": a.id, "op": p["op"], "note": str(rel)})
     print(f"APPLIED {a.id} — {p['op']} {rel}" + (f" → {trashed.relative_to(root)}" if trashed else "")
-          + f"  (undo: vault.py undo {a.id})")
+          + f" (vault: {root}){moved}  (undo: vault.py undo {a.id})")
     return 0
 
 
@@ -629,6 +695,14 @@ def cmd_undo(root: Path, a) -> int:
     else:   # created by Jedi: move to Obsidian's own trash, never delete
         to_trash(root, rel, a.id)
         where = "moved the note to the vault's .trash"
+        src, kept = Path(p.get("source") or "."), state_dir() / "backups" / f"{a.id}.source"
+        if p.get("move") and kept.is_file():
+            if src.exists():
+                where += f"; {src} exists again, so the original stays in {kept}"
+            else:
+                src.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(kept, src)
+                where += f"; put the original back at {src}"
     p["status"] = "undone"
     save(p)
     log_event({"event": "undone", "id": a.id, "note": str(rel)})
@@ -669,8 +743,10 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("recent"); s.add_argument("-n", type=int, default=10)
     s = sub.add_parser("links"); s.add_argument("note")
     s = sub.add_parser("tags"); s.add_argument("tag", nargs="?")
-    s = sub.add_parser("propose"); s.add_argument("op", choices=["create", "append", "edit", "daily", "delete"])
-    s.add_argument("--note"); s.add_argument("--heading"); s.add_argument("--find"); s.add_argument("--tags")
+    s = sub.add_parser("propose"); s.add_argument("op", choices=["create", "append", "edit", "daily", "delete", "import"])
+    s.add_argument("--note"); s.add_argument("--file", help="import: the file to bring in")
+    s.add_argument("--keep", action="store_true", help="import: copy, leave the original where it is")
+    s.add_argument("--heading"); s.add_argument("--find"); s.add_argument("--tags")
     s.add_argument("--why", help="one line for the user: why this change")
     sub.add_parser("pending")
     for name in ("show", "reject", "apply", "undo", "approve"):

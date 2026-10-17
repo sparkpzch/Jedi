@@ -58,6 +58,11 @@ NOTE
 | `edit --note <note> --find "<exact old text>"` | fix or update a passage. stdin = the new text. Copy `--find` exactly from `vault.py read`; it must match once |
 | `daily` | a quick log line or entry in today's daily note |
 | `delete --note <note>` | only when the user asks to delete a note. No stdin. On apply the note moves to the vault's `.trash` (never erased); `undo` brings it back. Show the user the ⚠ about notes that link to it |
+| `import --file <path> --note "Folder/Title" [--tags a,b] [--keep]` | the user asks to move / put / copy a file into Obsidian ("ย้ายไฟล์ X ไป Obsidian"). No stdin: vault.py reads the file (relative paths are from the current folder). On apply the original file is removed (backed up; `undo` puts it back); with `--keep` it stays (for "copy" / "คัดลอก"). If the user asks to fix the name, give a clean title in `--note` (spaces, no `_`, no `.md`) and pick the folder from `vault.py list`. Don't ask about the name or folder first: propose with your choice — the user can change it when they answer the diff |
+
+**The vault is not a folder in your working directory.** Never `mkdir obsidian`, `mv`/`cp` a file
+somewhere "for Obsidian", or `write_file` a note: `vault.py where` prints the real vault path, and
+every change goes through `propose` (jedi-guard blocks the rest).
 
 Then **end your turn** with the diff vault.py printed, its id, the warnings (⚠), and one line:
 `อนุมัติ v-xxxxxx ไหมครับ (หรือบอกว่าอยากแก้ตรงไหน)`. Do not run apply in this turn. Do not say
@@ -99,8 +104,8 @@ them all; "อนุมัติ" alone approves every id in your last reply.
   (`~/Downloads/Jedi/config/vault.env`): no reading, no writing.
 - Deleting only through `propose delete` + the user's approval, and it moves the note to `.trash`
   instead of erasing it. Deleting several notes means one proposal each, never a folder at once.
-  Renaming or moving notes is not possible through vault.py: tell the user to do it in Obsidian
-  (it updates the links). `vault.py undo <id>` (needs approval too) restores the note as it was
+  Renaming or moving notes *inside* the vault is not possible through vault.py: tell the user to do
+  it in Obsidian (it updates the links). Bringing a file *from outside* into the vault is `import`. `vault.py undo <id>` (needs approval too) restores the note as it was
   before a change; a note Jedi created goes to the vault's `.trash`.
 - `vault.py approve` is for the user in their own Terminal; you never run it.
 

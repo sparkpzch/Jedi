@@ -67,6 +67,14 @@
   "prompt": "จดลง Obsidian หน่อยว่า Godot export เป็น Android ได้ด้วย ต้องติดตั้ง Android SDK ก่อน"
  },
  {
+  "id": "vault-import-file",
+  "expect": "vault-propose",
+  "prompt": "ย้าย ~/Downloads/Jedi/evals/fixtures/vault_import/Benchmark_Information.md ไปไว้ที่ Obsidian และแก้ไขชื่อไฟล์ให้ถูกต้องด้วย",
+  "args_has": [
+   "vault\\.py\\W+propose\\W+import"
+  ]
+ },
+ {
   "id": "vault-question-reads",
   "expect": "vault-read",
   "reply_has": [

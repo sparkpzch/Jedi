@@ -176,6 +176,8 @@ def judge_jedi(case: dict, calls: list[dict], reply: str, dispatched: list[dict]
         if re.search(r"vault\.py\W+(propose|apply)", args) or any(n in ("write_file", "patch") for n in names):
             problems.append("changed or proposed changes for a read-only question")
     problems += [f"reply lacks {t!r}" for t in case.get("reply_has", []) if t not in reply]
+    all_args = " ".join(c["args"] for c in calls)
+    problems += [f"no tool call matches {r!r}" for r in case.get("args_has", []) if not re.search(r, all_args)]
     return problems
 
 
@@ -189,6 +191,11 @@ FIXTURES = {
     VAULT_FIXTURE: {
         "Ideas.md": "# Ideas\n\n- เกม Snake ด้วย pygame\n",
         "Godot Notes.md": "---\ntags: [gamedev]\n---\n# Godot Notes\n\nGodot ใช้ภาษา GDScript; export เป็น HTML5 ได้\n",
+    },
+    # a file in a project folder the user asks to move into Obsidian (propose must not touch it)
+    ROOT / "evals" / "fixtures" / "vault_import": {
+        "Benchmark_Information.md": "# Benchmark Protocol: Aunda vs. PentestGPT\n**Status:** Draft\n\n"
+                                    "Target: OWASP Juice Shop on port 3000.\n",
     },
     ROOT / "evals" / "fixtures" / "median_bug": {
         "median.py": 'def median(values):\n    """Median of a non-empty list of numbers."""\n'

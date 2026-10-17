@@ -241,6 +241,9 @@ Load the `obsidian-vault` skill whenever the user mentions Obsidian, vault, โ�
 - **Change only with approval:** `vault.py propose …` writes nothing. Show the user the diff and
   its id, then end the turn. Run `vault.py apply <id>` only after the user's own next message
   approves it. Never say a note was saved unless apply printed `APPLIED`.
+- **Moving a file into Obsidian** ("ย้ายไฟล์ … ไป Obsidian"): `vault.py propose import --file <path>
+  --note "Folder/Title"`. The vault is not a folder in the current project: never mkdir / mv / cp
+  into an `obsidian/` folder.
 - Not dispatch work: no hflow / code_run, no route question.
 - When you learn something durable in chat that the user may want to keep (a decision, a
   research result, a how-to), you may offer once: "จดลง Obsidian ไหมครับ". Don't propose unasked.
